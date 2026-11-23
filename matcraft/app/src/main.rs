@@ -96,6 +96,16 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // `--new-aes <COMport> <Kwrap_hex>`: run the New-AES handshake over USB, unwrap the per-session
+    // key and send one benign encrypted status read. Verifies native encryption against the Maker.
+    if let Some(i) = args.iter().position(|a| a == "--new-aes") {
+        let port = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+        let kwrap = args.get(i + 2).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+        for line in machine::new_aes_probe(&port, &kwrap, std::time::Duration::from_secs(5)) {
+            println!("{line}");
+        }
+        return Ok(());
+    }
     // `--cut-dry-run`: encode a 1-inch test square as a cut job and print each command's framed
     // bytes, without opening any device. Verifies the cut encoder against CUT-PROTOCOL.md.
     if args.iter().any(|a| a == "--cut-dry-run") {

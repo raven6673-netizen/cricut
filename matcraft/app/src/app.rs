@@ -2327,12 +2327,14 @@ impl App {
             LinkKind::Device => Link::Device { path: self.settings.device_path.clone() },
             LinkKind::Demo => Link::Demo,
         };
-        let key = machine::parse_key(&self.settings.key_hex);
-        if !self.settings.key_hex.trim().is_empty() && key.is_none() {
-            self.log.push("The session key should be 64 hex characters; sending unencrypted instead.".into());
+        // key_hex holds the device wrapping key (Kwrap): when present, MatCraft runs the C7
+        // New-AES handshake and unwraps the per-session wire key the machine delivers.
+        let kwrap = machine::parse_key(&self.settings.key_hex);
+        if !self.settings.key_hex.trim().is_empty() && kwrap.is_none() {
+            self.log.push("The device wrapping key should be 64 hex characters; connecting without an encrypted session.".into());
         }
         self.save_settings();
-        let _ = self.machine.tx.send(Request::Connect { link, key });
+        let _ = self.machine.tx.send(Request::Connect { link, key: None, kwrap });
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -5158,7 +5160,7 @@ impl App {
                 }
                 ui.collapsing("Encryption", |ui| {
                     ui.label(
-                        RichText::new("The machine can switch to encrypted messages (AES-256). If yours does, paste the 64-character session key here; leave it empty to talk unencrypted.")
+                        RichText::new("The machine encrypts its messages (AES-256). Paste this machine's 64-character device wrapping key here; MatCraft then runs the New-AES handshake and unwraps a fresh session key automatically on each connect. Leave it empty to talk unencrypted.")
                             .size(12.5)
                             .color(MUTED()),
                     );

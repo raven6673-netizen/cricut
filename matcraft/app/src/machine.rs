@@ -446,6 +446,54 @@ pub fn probe_usb(port: &str, wait: Duration) -> Vec<String> {
     log
 }
 
+/// CLI test of the native encrypted session: open the USB port, run the `C7` New-AES handshake
+/// with the device wrapping key, unwrap the per-session key, and send one benign encrypted status
+/// read to confirm the Maker accepts it. Used by `--new-aes <port> <Kwrap_hex>`.
+pub fn new_aes_probe(port: &str, kwrap_hex: &str, wait: Duration) -> Vec<String> {
+    let mut log = Vec::new();
+    let Some(kwrap) = parse_key(kwrap_hex) else {
+        log.push("The device wrapping key must be 64 hex characters.".into());
+        return log;
+    };
+    let mut p = match open_usb(port) {
+        Ok(p) => p,
+        Err(e) => {
+            log.push(e);
+            return log;
+        }
+    };
+    log.push("Opened the port; running the C7 New-AES handshake…".into());
+    let key = match establish_session(p.as_mut(), &kwrap, wait) {
+        Ok(k) => {
+            log.push(format!("Session key unwrapped: {} … {}", hex(&k[..4]), hex(&k[28..])));
+            k
+        }
+        Err(e) => {
+            log.push(format!("Handshake failed: {e}"));
+            return log;
+        }
+    };
+    let cmd = Cmd::GetInterfaceState;
+    let frame = frame_encrypted(&frame_plain(&payload(cmd, 0.0)), &key);
+    if let Err(e) = p.write_all(&frame) {
+        log.push(format!("Write failed: {e}"));
+        return log;
+    }
+    match read_reply(p.as_mut(), Some(&key), wait) {
+        Ok(Some(reply)) => {
+            log.push(format!("← {}", hex(&reply)));
+            log.push(if reply.first() == Some(&cmd.code()) {
+                "The Maker accepted the unwrapped key: native encrypted session works.".into()
+            } else {
+                "The Maker replied, but not with the status code.".into()
+            });
+        }
+        Ok(None) => log.push("No reply to the encrypted status read.".into()),
+        Err(e) => log.push(format!("Reply error: {e}")),
+    }
+    log
+}
+
 trait Port: Send {
     fn write_all(&mut self, b: &[u8]) -> std::io::Result<()>;
     /// Read one chunk; Ok(0) means nothing yet.
@@ -643,10 +691,79 @@ fn open_device(path: &str) -> Result<Box<dyn Port>, String> {
     Ok(Box::new(StreamPort::new(f, Box::new(w))))
 }
 
-/// Confirm the machine is answering before the app offers to send commands.
+/// The plain 2-byte-BE machine frames the original sends before asking for a New-AES session: a
+/// `cf` nonce that primes the crypto state, then device-info reads (serial, firmware, BT module).
+/// Replaying these puts the machine in the state where the `C7` request is answered.
+const SESSION_PREAMBLE: &[&[u8]] = &[
+    &[0xcf, 0x09, 0x5a, 0xed], &[0x12, 0, 0, 0], &[0x77], &[0x03], &[0x60, 0, 0, 0],
+    &[0xa0, 0, 0x51], &[0xa0, 0, 0x52], &[0xa0, 0, 0x53], &[0xa0, 0, 0x54], &[0xb9],
+    &[0xa0, 0, 0xa3], &[0xa0, 0, 0x9b], &[0xa0, 0, 0x11],
+    &[0x3d, 0, 0x24, 0x24, 0x24, 0], &[0x3d, 0, 0x47, 0x4e, 0], &[0x3d, 0, 0x47, 0x42, 0],
+    &[0x3d, 0, 0x2d, 0x2d, 0x2d, 0], &[0x0a], &[0xa4], &[0x60, 0, 0, 0], &[0xa0, 0, 0x65], &[0xa0, 0, 0x66],
+];
+
+/// The machine delivers each per-session AES-256 wire key to the host **AES-wrapped**, inside the
+/// 48-byte body of the `C7` ("New AES") reply (`00 30` header + 48 body). The host unwraps it with
+/// the device/firmware wrapping key `Kwrap` (CricutDevice.exe: selector 0x54440, unwrap 0x548d6;
+/// see binary-check/KEY-EXCHANGE.md). Decrypt the 48-byte body (AES-256-ECB, 3 blocks, no IV); the
+/// first plaintext byte is an offset, and the 32 bytes at that offset are the wire key. Verified
+/// live: the recovered key drives the Maker.
+pub fn unwrap_wire_key(body: &[u8], kwrap: &[u8; 32]) -> Result<[u8; 32], String> {
+    use aes::cipher::{generic_array::GenericArray, BlockDecrypt, KeyInit};
+    if body.len() < 48 {
+        return Err(format!("session reply body is {} bytes; need 48", body.len()));
+    }
+    let cipher = aes::Aes256::new(GenericArray::from_slice(kwrap));
+    let mut p = body[..48].to_vec();
+    for block in p.chunks_mut(16) {
+        cipher.decrypt_block(GenericArray::from_mut_slice(block));
+    }
+    let off = p[0] as usize;
+    if off > 16 || off + 32 > p.len() {
+        return Err(format!("unwrapped offset {off} is out of range — wrong wrapping key for this machine?"));
+    }
+    let mut key = [0u8; 32];
+    key.copy_from_slice(&p[off..off + 32]);
+    Ok(key)
+}
+
+/// Read and discard whatever the machine sends, until there's a quiet gap of `idle`. Used to
+/// consume the device-info replies to the preamble without parsing their framing.
+fn drain_input(port: &mut dyn Port, idle: Duration) {
+    let mut buf = [0u8; 256];
+    loop {
+        match port.read_some(&mut buf, idle) {
+            Ok(n) if n > 0 => continue,
+            _ => break,
+        }
+    }
+}
+
+/// Establish an encrypted session: replay the preamble, send the `C7` New-AES request, read the
+/// 48-byte reply body and unwrap the per-session wire key with `kwrap`. Returns the wire key.
+fn establish_session(port: &mut dyn Port, kwrap: &[u8; 32], wait: Duration) -> Result<[u8; 32], String> {
+    for frame in SESSION_PREAMBLE {
+        let _ = port.write_all(&frame_plain(frame));
+        drain_input(port, Duration::from_millis(120)); // consume the device-info reply (raw)
+    }
+    drain_input(port, Duration::from_millis(80));
+    // C7 ("New AES") request: the machine replies with a 00 30 header + 48-byte AES-wrapped body.
+    port.write_all(&frame_plain(&payload(Cmd::NewAes, 0.0)))
+        .map_err(|e| format!("Couldn't send the session (C7) request: {e}"))?;
+    let body = read_reply(port, None, wait)?
+        .ok_or("The machine didn't answer the session (C7) request.")?;
+    unwrap_wire_key(&body, kwrap)
+}
+
+/// Confirm the machine is answering before the app offers to send commands. Encrypts the status
+/// command once a session key is installed, since the machine then expects encrypted frames.
 fn confirm_connection(port: &mut dyn Port, key: Option<&[u8; 32]>, wait: Duration) -> Result<(), String> {
     let cmd = Cmd::GetInterfaceState;
-    port.write_all(&frame_plain(&payload(cmd, 0.0)))
+    let frame = match key {
+        Some(k) => frame_encrypted(&frame_plain(&payload(cmd, 0.0)), k),
+        None => frame_plain(&payload(cmd, 0.0)),
+    };
+    port.write_all(&frame)
         .map_err(|error| format!("Couldn't request machine status: {error}"))?;
     match read_reply(port, key, wait)? {
         Some(reply) if reply.first() == Some(&cmd.code()) => Ok(()),
@@ -660,7 +777,9 @@ fn confirm_connection(port: &mut dyn Port, key: Option<&[u8; 32]>, wait: Duratio
 pub enum Request {
     #[cfg(target_os = "linux")]
     Pair { mac: String },
-    Connect { link: Link, key: Option<[u8; 32]> },
+    /// Open the link. `key` installs a wire key directly (rare). `kwrap` is the device wrapping
+    /// key: when set, MatCraft runs the `C7` New-AES handshake and unwraps the per-session wire key.
+    Connect { link: Link, key: Option<[u8; 32]>, kwrap: Option<[u8; 32]> },
     Send { cmd: Cmd, theta: f32 },
     /// Stream a cut job: tool setup (pressure/speed), BeginDraw, MultiDrawVector batches, EndDraw,
     /// waiting for each command's acknowledgement. Records are in inches (see [`contours_to_records`]).
@@ -707,7 +826,7 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                         Err(error) => error,
                     }));
                 }
-                Request::Connect { link, key: k } => {
+                Request::Connect { link, key: k, kwrap } => {
                     port = None;
                     key = k;
                     let opened = match &link {
@@ -725,21 +844,40 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                         }
                         Link::Demo => Ok(Box::new(DemoPort { out: Vec::new() }) as Box<dyn Port>),
                     };
-                    let verified = opened.and_then(|mut p| {
-                        send(Event::Log("Checking for a machine status reply…".into()));
-                        confirm_connection(p.as_mut(), key.as_ref(), Duration::from_secs(5))?;
-                        Ok(p)
-                    });
-                    match verified {
-                        Ok(p) => {
-                            port = Some(p);
-                            let name = match &link {
-                                Link::Rfcomm { mac, .. } => mac.clone(),
-                                Link::Device { path } => path.clone(),
-                                Link::Usb { port } => format!("USB {}", if port.is_empty() { "machine".to_string() } else { port.clone() }),
-                                Link::Demo => "Demo machine".into(),
+                    match opened {
+                        Ok(mut p) => {
+                            // If a wrapping key is set, run the C7 New-AES handshake and unwrap the
+                            // per-session wire key the machine delivers. Demo has no handshake.
+                            let setup = if let (Some(kw), false) = (kwrap, matches!(link, Link::Demo)) {
+                                send(Event::Log("Establishing encrypted session (C7 New-AES)…".into()));
+                                match establish_session(p.as_mut(), &kw, Duration::from_secs(5)) {
+                                    Ok(wk) => {
+                                        key = Some(wk);
+                                        send(Event::Log("Encrypted session established: per-session key unwrapped.".into()));
+                                        Ok(())
+                                    }
+                                    Err(e) => Err(format!("Session setup failed: {e}")),
+                                }
+                            } else {
+                                Ok(())
                             };
-                            send(Event::Connected(name));
+                            let verified = setup.and_then(|()| {
+                                send(Event::Log("Checking for a machine status reply…".into()));
+                                confirm_connection(p.as_mut(), key.as_ref(), Duration::from_secs(5))
+                            });
+                            match verified {
+                                Ok(()) => {
+                                    let name = match &link {
+                                        Link::Rfcomm { mac, .. } => mac.clone(),
+                                        Link::Device { path } => path.clone(),
+                                        Link::Usb { port } => format!("USB {}", if port.is_empty() { "machine".to_string() } else { port.clone() }),
+                                        Link::Demo => "Demo machine".into(),
+                                    };
+                                    port = Some(p);
+                                    send(Event::Connected(name));
+                                }
+                                Err(e) => send(Event::Disconnected(e)),
+                            }
                         }
                         Err(e) => send(Event::Disconnected(e)),
                     }
@@ -1084,7 +1222,19 @@ fn read_reply(p: &mut dyn Port, key: Option<&[u8; 32]>, wait: Duration) -> Resul
     let Some(body) = read_exact_timeout(p, len, deadline)? else { return Ok(None) };
     if encrypted {
         match key {
-            Some(k) => open_encrypted(&body, k).map(Some),
+            Some(k) => {
+                // open_encrypted returns the whole decrypted inner frame (2-byte big-endian length
+                // header, normalised by its swap, then the payload). Strip that header and trim to
+                // the inner length, so an encrypted reply reads like a plain one (payload first,
+                // starting with the command code). Verified against the Maker's 0x73 status reply.
+                let block = open_encrypted(&body, k)?;
+                if block.len() >= 2 {
+                    let inner = ((((block[0] & 0x7f) as usize) << 8) | block[1] as usize).min(block.len() - 2);
+                    Ok(Some(block[2..2 + inner].to_vec()))
+                } else {
+                    Ok(Some(block))
+                }
+            }
             None => Err("The machine replied encrypted; add the session key in Machine settings.".into()),
         }
     } else {
