@@ -2375,11 +2375,51 @@ impl App {
         records
     }
 
+    /// Draw records for one mat: its placed pieces (item + the mat-layout offset) with the mat
+    /// margin. This is what the Prepare-mats "Go" button cuts, so the physical cut matches the mat
+    /// preview even when pieces were repacked into rows.
+    fn mat_cut_records(&self, mat: &Mat) -> Vec<machine::DrawRecord> {
+        let m = self.settings.mat_margin_in;
+        let mut records = Vec::new();
+        for (i, off) in &mat.pieces {
+            let it = &self.items[*i];
+            if !it.visible || it.op == Operation::Guide {
+                continue;
+            }
+            let contours: Vec<Vec<(f32, f32)>> = it
+                .world_contours()
+                .iter()
+                .map(|c| c.iter().map(|p| (p.x + off.x + m, p.y + off.y + m)).collect())
+                .collect();
+            records.extend(machine::contours_to_records(&contours, it.op.filled()));
+        }
+        records
+    }
+
     fn cut_on_machine(&mut self) {
         let records = self.machine_cut_records();
+        self.stream_cut(records);
+    }
+
+    /// Stream a set of mat draw records to the machine: pick the cut force from the selected material
+    /// (grams → counts via the calibration), apply the pass count, and send the job. Shared by the
+    /// Machine-tab "Cut design on machine" button and the Prepare-mats "Go" button.
+    fn stream_cut(&mut self, records: Vec<machine::DrawRecord>) {
         if records.is_empty() {
             self.log.push("Nothing to cut: add a visible Cut, Draw or Score item first.".into());
             return;
+        }
+        // Diagnostic: the mat-coordinate bounds actually sent (after the mat margin), so placement
+        // can be checked against the physical cut.
+        {
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for (_, x, y) in &records {
+                x0 = x0.min(*x); y0 = y0.min(*y); x1 = x1.max(*x); y1 = y1.max(*y);
+            }
+            self.log.push(format!(
+                "Sending mat coords: x [{x0:.3}..{x1:.3}] in, y [{y0:.3}..{y1:.3}] in (margin {:.2} in).",
+                self.settings.mat_margin_in
+            ));
         }
         // Work area = the mat size the original sends (its job size, default 12×12 in), not the
         // design's extent — the firmware uses this for the cut, and 2×2 was a parity mismatch.
@@ -5004,10 +5044,12 @@ impl App {
                                 .min_size(vec2(ui.available_width(), 42.0)),
                         );
                         if go.clicked() {
-                            self.log.push("Go: wake the machine, clear errors and home the blade. Streaming the cut paths themselves is not decoded yet.".into());
-                            self.send(Cmd::SendZeros);
-                            self.send(Cmd::ClearError);
-                            self.send(Cmd::HomeTheta);
+                            if let Some(mat) = mats.get(self.mat_index) {
+                                let records = self.mat_cut_records(mat);
+                                self.stream_cut(records);
+                            } else {
+                                self.log.push("No mat to cut.".into());
+                            }
                             self.show_machine = true;
                         }
                         if self.connected.is_none() && secondary_button(ui, "Connect machine").clicked() {

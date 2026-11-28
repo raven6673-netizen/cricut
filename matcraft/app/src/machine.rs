@@ -1227,11 +1227,19 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                     match read_reply(p.as_mut(), key.as_ref(), Duration::from_secs(15)) {
                         Ok(Some(bytes)) => {
                             send(Event::Log(format!("← {}", hex(&bytes))));
-                            let ok = bytes.first() == Some(&cmd.code());
+                            // Replies come back either code-first (`<code> <status> …`) or ACK-first
+                            // (`00 <code> …`); the latter is how open_encrypted orders an encrypted
+                            // reply. Accept both, as the cut path's draw_ack does, so a normal read
+                            // isn't flagged as unexpected. Status is the byte after the command code.
+                            let (ok, status) = match (bytes.first().copied(), bytes.get(1).copied()) {
+                                (Some(c), s) if c == cmd.code() => (true, s),
+                                (Some(0x00), Some(c)) if c == cmd.code() => (true, bytes.get(2).copied()),
+                                _ => (false, bytes.get(1).copied()),
+                            };
                             if !ok {
                                 send(Event::Log("Unexpected reply: it doesn't start with the command's code.".into()));
                             }
-                            send(Event::Reply { cmd, status: bytes.get(1).copied(), bytes });
+                            send(Event::Reply { cmd, status, bytes });
                         }
                         Ok(None) => send(Event::Log("No reply within 15 s.".into())),
                         Err(e) => {
