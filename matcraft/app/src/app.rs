@@ -636,10 +636,21 @@ struct MachineSettings {
     /// (read at connect), so the count stays in the firmware's stable range. 0 means "don't cut".
     #[serde(default = "default_grams")]
     pressure_grams: u16,
+    /// Fixed margin added to every cut coordinate, in inches, so MatCraft places designs like Design
+    /// Space does. DS insets a design snapped to the canvas origin by 0.25 in on both axes: a captured
+    /// DS job of a 1 in square at the canvas corner cut at mat (0.25,0.25)..(1.25,1.25). Keeping the
+    /// same hidden margin means a MatCraft coordinate means the same physical spot as the DS one.
+    /// 0 places designs flush to the mat/grid origin.
+    #[serde(default = "default_mat_margin")]
+    mat_margin_in: f32,
 }
 
 fn default_grams() -> u16 {
     150
+}
+
+fn default_mat_margin() -> f32 {
+    0.25
 }
 
 impl Default for MachineSettings {
@@ -659,6 +670,7 @@ impl Default for MachineSettings {
             key_hex: String::new(),
             pressure: 150,
             pressure_grams: default_grams(),
+            mat_margin_in: default_mat_margin(),
         }
     }
 }
@@ -2346,12 +2358,17 @@ impl App {
     /// contour's start, then cut lines along it. Visible items only; Guides are never sent, and
     /// filled ops are closed back to their start.
     fn machine_cut_records(&self) -> Vec<machine::DrawRecord> {
+        // Design Space insets every job by a fixed margin (0.25 in by default; verified from a
+        // captured DS cut). Add the same margin so a MatCraft design coordinate lands at the same
+        // physical mat spot DS would use. Machine (0,0) is the mat/grid origin (a MatCraft design at
+        // (1,1) cut 1 in from the grid edge); +x and +y match DS's canvas, 1:1 inches, no flip.
+        let m = self.settings.mat_margin_in;
         let mut records = Vec::new();
         for it in self.items.iter().filter(|i| i.visible && i.op != Operation::Guide) {
             let contours: Vec<Vec<(f32, f32)>> = it
                 .world_contours()
                 .iter()
-                .map(|c| c.iter().map(|p| (p.x, p.y)).collect())
+                .map(|c| c.iter().map(|p| (p.x + m, p.y + m)).collect())
                 .collect();
             records.extend(machine::contours_to_records(&contours, it.op.filled()));
         }
@@ -5253,6 +5270,17 @@ impl App {
                                 .color(MUTED()),
                         );
                     }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Mat margin").size(12.0).color(INK()));
+                    if ui.add(egui::DragValue::new(&mut self.settings.mat_margin_in).range(0.0..=2.0).speed(0.05).max_decimals(2).suffix(" in")).changed() {
+                        self.save_settings();
+                    }
+                    ui.label(
+                        RichText::new("inset from the mat/grid origin, added to every cut — 0.25 in matches Design Space's default placement (0 = flush to the edge)")
+                            .size(11.0)
+                            .color(MUTED()),
+                    );
                 });
                 ui.add_enabled_ui(self.connected.is_some(), |ui| {
                     ui.horizontal(|ui| {

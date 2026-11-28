@@ -1745,13 +1745,15 @@ mod tests {
         assert_eq!(&m[11..], &150u16.to_be_bytes());
         assert_eq!(set_speed_state_body().len(), 6 + 40); // 31, five 0F, 20 u16
         assert_eq!(set_speed_state_body()[0], 0x31);
+        // Drag-blade flags are 0x02 (centered_bl; tangential bit off), verified against a live
+        // Design Space vinyl cut (`37 02 …` / `3e 00 02 …`) — not 0x03.
         assert_eq!(set_tool_state_body(), {
-            let mut v = vec![0x37, 0x03];
+            let mut v = vec![0x37, 0x02];
             v.extend_from_slice(&[0u8; 12]);
             v
         });
-        assert_eq!(set_full_tool_state_body().len(), 20); // 3E 00 03 + 3 f32 + 5 nodes
-        assert_eq!(&set_full_tool_state_body()[..3], &[0x3E, 0x00, 0x03]);
+        assert_eq!(set_full_tool_state_body().len(), 20); // 3E 00 02 + 3 f32 + 5 nodes
+        assert_eq!(&set_full_tool_state_body()[..3], &[0x3E, 0x00, 0x02]);
         assert_eq!(cpr_toggle_body(), vec![0x3F, 0x00]);
     }
 
