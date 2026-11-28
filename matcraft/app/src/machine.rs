@@ -494,6 +494,101 @@ pub fn new_aes_probe(port: &str, kwrap_hex: &str, wait: Duration) -> Vec<String>
     log
 }
 
+/// CLI test of the encrypted cut flow: establish the session, then stream a 1-inch test square.
+/// With `pressure` 0 the tool stays UP (motion only — nothing is cut), safe to run with no material.
+/// A non-zero pressure runs a real cut, so only pass one with scrap material loaded. Used by
+/// `--cut <port> <Kwrap_hex> [pressure]`.
+pub fn cut_probe(port: &str, kwrap_hex: &str, pressure: u16, wait: Duration) -> Vec<String> {
+    let mut log = Vec::new();
+    let Some(kwrap) = parse_key(kwrap_hex) else {
+        log.push("The device wrapping key must be 64 hex characters.".into());
+        return log;
+    };
+    let mut p = match open_usb(port) {
+        Ok(p) => p,
+        Err(e) => {
+            log.push(e);
+            return log;
+        }
+    };
+    let key = match establish_session(p.as_mut(), &kwrap, wait) {
+        Ok(k) => {
+            log.push(format!("Session key unwrapped: {} … {}", hex(&k[..4]), hex(&k[28..])));
+            k
+        }
+        Err(e) => {
+            log.push(format!("Handshake failed: {e}"));
+            return log;
+        }
+    };
+    // `pressure` is the Z-encoder count that goes in SetMachineState (0 => motion only, tool up).
+    // Design Space's real cut pressures (e.g. vinyl = 3412 counts) run well above the drag-blade
+    // force-calibration table, so this takes the count directly rather than mapping from grams.
+    if pressure != 0 {
+        log.push(format!("Cut pressure: {pressure} encoder counts."));
+        // Tool prep: position query, bring Y back if needed, home, detect/seat the tool.
+        log.push("Tool prep: position, home, detect…".into());
+        if p.write_all(&framed(&position_query_body(), Some(&key))).is_ok() {
+            if let Ok(Some(reply)) = read_reply(p.as_mut(), Some(&key), Duration::from_secs(5)) {
+                log.push(format!("  pos {}", hex(&reply)));
+                if let Some((x, y)) = parse_position(&reply) {
+                    if y > 8.0 {
+                        for body in [vec![DRAW_BEGIN, 0, 0, 0], multidraw_body(&[(VEC_MOVE, x, 8.0)]), vec![DRAW_END, 0, 0, 0]] {
+                            let _ = p.write_all(&framed(&body, Some(&key)));
+                            let _ = read_reply(p.as_mut(), Some(&key), Duration::from_secs(10));
+                        }
+                    }
+                }
+            }
+        }
+        for (label, body) in [("home", home_theta_body(HOME_INITIAL)), ("detect tool", tool_detect_body())] {
+            if p.write_all(&framed(&body, Some(&key))).is_ok() {
+                match read_reply(p.as_mut(), Some(&key), Duration::from_secs(15)) {
+                    Ok(Some(reply)) => log.push(format!("  {label} {}", hex(&reply))),
+                    Ok(None) => log.push(format!("  {label}: no reply")),
+                    Err(e) => log.push(format!("  {label}: {e}")),
+                }
+            }
+        }
+    }
+    let square = vec![vec![(1.0f32, 1.0), (2.0, 1.0), (2.0, 2.0), (1.0, 2.0)]];
+    let records = contours_to_records(&square, true);
+    let setup = CutSetup { width_in: 12, height_in: 12, pressure };
+    let mut payloads = setup_payloads(&setup);
+    let setup_n = payloads.len();
+    payloads.extend(cut_job_payloads(&records, MULTIDRAW_MAX_RECORDS));
+    log.push(format!(
+        "{} setup + {} draw commands ({})",
+        setup_n,
+        payloads.len() - setup_n,
+        if pressure == 0 { "motion only, tool up — nothing is cut" } else { "REAL CUT: blade down" }
+    ));
+    for (i, body) in payloads.iter().enumerate() {
+        let code = body[0];
+        let frame = framed(body, Some(&key));
+        if let Err(e) = p.write_all(&frame) {
+            log.push(format!("write failed: {e}"));
+            return log;
+        }
+        match read_reply(p.as_mut(), Some(&key), Duration::from_secs(15)) {
+            Ok(Some(reply)) => {
+                let verdict = match draw_ack(&reply, code) {
+                    Ok(()) => "ACK".to_string(),
+                    Err(e) => format!("** {e}"),
+                };
+                log.push(format!("  {}/{} 0x{:02X} -> {}  [{}]", i + 1, payloads.len(), code, hex(&reply), verdict));
+            }
+            Ok(None) => log.push(format!("  {}/{} 0x{:02X} -> no reply", i + 1, payloads.len(), code)),
+            Err(e) => {
+                log.push(format!("  reply error: {e}"));
+                return log;
+            }
+        }
+    }
+    log.push("Cut flow finished.".into());
+    log
+}
+
 trait Port: Send {
     fn write_all(&mut self, b: &[u8]) -> std::io::Result<()>;
     /// Read one chunk; Ok(0) means nothing yet.
@@ -1352,17 +1447,19 @@ pub fn set_speed_state_body() -> Vec<u8> {
     v
 }
 
-/// SetToolState (0x37) for the built-in drag blade: flags `03`, then three zero big-endian f32
-/// (lift threshold, parallel offset, lagging offset — all zero for the passive drag knife).
+/// SetToolState (0x37) for the built-in drag blade: flags `02` (centered_bl; tan_theta OFF — that
+/// bit is the tangential/rotary blade), then three zero big-endian f32 (lift threshold, parallel
+/// offset, lagging offset). Flags verified against a live Design Space vinyl cut (`37 02 …`).
 pub fn set_tool_state_body() -> Vec<u8> {
-    let mut v = vec![SET_TOOL_STATE, 0x03];
+    let mut v = vec![SET_TOOL_STATE, 0x02];
     v.extend_from_slice(&[0u8; 12]);
     v
 }
 
-/// SetFullToolState (0x3E) for the drag blade: `3E 00 03`, three zero f32, then five zero node bytes.
+/// SetFullToolState (0x3E) for the drag blade: `3E 00 02`, three zero f32, then five zero node
+/// bytes. Flags `02` match the live Design Space vinyl cut (`3e 00 02 …`); not `03`.
 pub fn set_full_tool_state_body() -> Vec<u8> {
-    let mut v = vec![SET_FULL_TOOL_STATE, 0x00, 0x03];
+    let mut v = vec![SET_FULL_TOOL_STATE, 0x00, 0x02];
     v.extend_from_slice(&[0u8; 12]); // three zero f32
     v.extend_from_slice(&[0u8; 5]); // five node bytes
     v
