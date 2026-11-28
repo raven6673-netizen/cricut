@@ -794,6 +794,11 @@ pub struct App {
     last_status: Option<(Cmd, Option<u8>)>,
     /// Drag-blade pressure calibration read from the machine: (grams, counts), sorted by force.
     calibration: Vec<(u16, u16)>,
+    /// Operation groups still to cut after the current pass of a multi-tool job. Each needs a tool
+    /// change, so they are held here and streamed one at a time once the user confirms the swap.
+    cut_queue: std::collections::VecDeque<(Operation, Vec<machine::DrawRecord>)>,
+    /// When a pass finishes and more remain, the next pass's operation — drives the tool-swap prompt.
+    awaiting_tool: Option<Operation>,
     // projects, settings, engraving
     prefs: Prefs,
     project_type: ProjectType,
@@ -947,6 +952,8 @@ impl App {
             mech_report: None,
             theta: 90.0,
             calibration: Vec::new(),
+            cut_queue: std::collections::VecDeque::new(),
+            awaiting_tool: None,
             last_status: None,
             prefs: std::fs::read_to_string(config_dir().join("prefs.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             project_type: ProjectType::Blank,
@@ -2321,6 +2328,26 @@ impl App {
                     self.connected = None;
                 }
                 Event::Reply { cmd, status, .. } => self.last_status = Some((cmd, status)),
+                Event::CutDone { ok } => {
+                    if ok {
+                        if let Some((next_op, _)) = self.cut_queue.front() {
+                            let next = *next_op;
+                            let tool = materials::tool_for_op(next, self.material_tool(), self.prefs.model.engraving_tool());
+                            self.awaiting_tool = Some(next);
+                            self.log_machine(format!(
+                                "Pass done. Change the tool to the {} for the {} pass, then press Continue.",
+                                tool.label(), next.label()
+                            ));
+                        }
+                    } else {
+                        // The job stopped or the link dropped — don't keep cutting the rest blindly.
+                        if !self.cut_queue.is_empty() {
+                            self.log_machine("Remaining tool passes were cancelled because the cut did not finish.".into());
+                            self.cut_queue.clear();
+                        }
+                        self.awaiting_tool = None;
+                    }
+                }
             }
         }
         if self.log.len() > 400 {
@@ -2354,33 +2381,48 @@ impl App {
         let _ = self.machine.tx.send(Request::Send { cmd, theta: self.theta });
     }
 
-    /// The design's tool paths as machine draw records (inches on the mat): a travel move to each
-    /// contour's start, then cut lines along it. Visible items only; Guides are never sent, and
-    /// filled ops are closed back to their start.
-    fn machine_cut_records(&self) -> Vec<machine::DrawRecord> {
-        // Design Space insets every job by a fixed margin (0.25 in by default; verified from a
-        // captured DS cut). Add the same margin so a MatCraft design coordinate lands at the same
-        // physical mat spot DS would use. Machine (0,0) is the mat/grid origin (a MatCraft design at
-        // (1,1) cut 1 in from the grid edge); +x and +y match DS's canvas, 1:1 inches, no flip.
+    /// Add an item's contours (already offset into mat coordinates) to the per-operation group list,
+    /// keeping first-seen operation order so the machine cuts one tool at a time (like Design Space).
+    fn push_group(groups: &mut Vec<(Operation, Vec<machine::DrawRecord>)>, op: Operation, recs: Vec<machine::DrawRecord>) {
+        if recs.is_empty() {
+            return;
+        }
+        if let Some(g) = groups.iter_mut().find(|(o, _)| *o == op) {
+            g.1.extend(recs);
+        } else {
+            groups.push((op, recs));
+        }
+    }
+
+    /// The design's tool paths as machine draw records, grouped by operation so each tool is cut in
+    /// its own pass. Visible items only; Guides are never sent, and filled ops are closed back to
+    /// their start. Design Space insets every job by a fixed margin (0.25 in by default, verified
+    /// from a captured DS cut); machine (0,0) is the mat/grid origin, +x/+y match DS, 1:1 inches.
+    fn machine_cut_groups(&self) -> Vec<(Operation, Vec<machine::DrawRecord>)> {
         let m = self.settings.mat_margin_in;
-        let mut records = Vec::new();
+        let mut groups = Vec::new();
         for it in self.items.iter().filter(|i| i.visible && i.op != Operation::Guide) {
             let contours: Vec<Vec<(f32, f32)>> = it
                 .world_contours()
                 .iter()
                 .map(|c| c.iter().map(|p| (p.x + m, p.y + m)).collect())
                 .collect();
-            records.extend(machine::contours_to_records(&contours, it.op.filled()));
+            Self::push_group(&mut groups, it.op, machine::contours_to_records(&contours, it.op.filled()));
         }
-        records
+        groups
     }
 
-    /// Draw records for one mat: its placed pieces (item + the mat-layout offset) with the mat
-    /// margin. This is what the Prepare-mats "Go" button cuts, so the physical cut matches the mat
-    /// preview even when pieces were repacked into rows.
-    fn mat_cut_records(&self, mat: &Mat) -> Vec<machine::DrawRecord> {
+    /// Flat draw records for the whole design (all operations). Used for counts/diagnostics.
+    fn machine_cut_records(&self) -> Vec<machine::DrawRecord> {
+        self.machine_cut_groups().into_iter().flat_map(|(_, r)| r).collect()
+    }
+
+    /// Per-operation draw-record groups for one mat: its placed pieces (item + the mat-layout
+    /// offset) with the mat margin. This is what the Prepare-mats "Go" button cuts, so the physical
+    /// cut matches the mat preview even when pieces were repacked into rows.
+    fn mat_cut_groups(&self, mat: &Mat) -> Vec<(Operation, Vec<machine::DrawRecord>)> {
         let m = self.settings.mat_margin_in;
-        let mut records = Vec::new();
+        let mut groups = Vec::new();
         for (i, off) in &mat.pieces {
             let it = &self.items[*i];
             if !it.visible || it.op == Operation::Guide {
@@ -2391,75 +2433,111 @@ impl App {
                 .iter()
                 .map(|c| c.iter().map(|p| (p.x + off.x + m, p.y + off.y + m)).collect())
                 .collect();
-            records.extend(machine::contours_to_records(&contours, it.op.filled()));
+            Self::push_group(&mut groups, it.op, machine::contours_to_records(&contours, it.op.filled()));
         }
-        records
+        groups
     }
 
     fn cut_on_machine(&mut self) {
-        let records = self.machine_cut_records();
-        self.stream_cut(records);
+        let groups = self.machine_cut_groups();
+        self.stream_cut(groups);
     }
 
-    /// Stream a set of mat draw records to the machine: pick the cut force from the selected material
-    /// (grams → counts via the calibration), apply the pass count, and send the job. Shared by the
-    /// Machine-tab "Cut design on machine" button and the Prepare-mats "Go" button.
-    fn stream_cut(&mut self, records: Vec<machine::DrawRecord>) {
-        if records.is_empty() {
+    /// The tool of the currently selected material (the drag/cut tool a Cut pass uses).
+    fn material_tool(&self) -> materials::Tool {
+        materials::all_materials(&self.prefs.custom_materials)
+            .get(self.material)
+            .map(|m| m.tool)
+            .unwrap_or(materials::Tool::FineBlade)
+    }
+
+    /// Queue a set of per-operation record groups and start the first pass. Each operation is a
+    /// separate tool, so the passes are cut one at a time: when a pass finishes, [`pump_machine`]
+    /// prompts a tool change and the next pass streams on the user's confirmation (or automatically
+    /// when every group is the same tool). Shared by the Machine-tab "Cut design on machine" button
+    /// and the Prepare-mats "Go" button.
+    fn stream_cut(&mut self, groups: Vec<(Operation, Vec<machine::DrawRecord>)>) {
+        let groups: Vec<_> = groups.into_iter().filter(|(_, r)| !r.is_empty()).collect();
+        if groups.is_empty() {
             self.log.push("Nothing to cut: add a visible Cut, Draw or Score item first.".into());
             return;
         }
-        // Diagnostic: the mat-coordinate bounds actually sent (after the mat margin), so placement
-        // can be checked against the physical cut.
-        {
-            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-            for (_, x, y) in &records {
-                x0 = x0.min(*x); y0 = y0.min(*y); x1 = x1.max(*x); y1 = y1.max(*y);
-            }
+        if groups.len() > 1 {
+            let names: Vec<&str> = groups.iter().map(|(op, _)| op.label()).collect();
             self.log.push(format!(
-                "Sending mat coords: x [{x0:.3}..{x1:.3}] in, y [{y0:.3}..{y1:.3}] in (margin {:.2} in).",
-                self.settings.mat_margin_in
+                "This design uses {} tools ({}). Each is cut in its own pass — you'll be prompted to change the tool between passes.",
+                groups.len(),
+                names.join(", ")
             ));
         }
-        // Work area = the mat size the original sends (its job size, default 12×12 in), not the
-        // design's extent — the firmware uses this for the cut, and 2×2 was a parity mismatch.
+        self.cut_queue = groups.into();
+        self.awaiting_tool = None;
+        self.stream_next_pass();
+    }
+
+    /// Stream the next operation group from the queue (its own tool pass). Picks the cut force from
+    /// the selected material (grams → counts via the calibration) and applies the pass count. Ejects
+    /// the mat after the final pass.
+    fn stream_next_pass(&mut self) {
+        let Some((op, records)) = self.cut_queue.pop_front() else {
+            return;
+        };
+        self.awaiting_tool = None;
+        // Diagnostic: the mat-coordinate bounds actually sent (after the mat margin).
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (_, x, y) in &records {
+            x0 = x0.min(*x); y0 = y0.min(*y); x1 = x1.max(*x); y1 = y1.max(*y);
+        }
+        self.log.push(format!(
+            "{} pass — sending mat coords: x [{x0:.3}..{x1:.3}] in, y [{y0:.3}..{y1:.3}] in (margin {:.2} in).",
+            op.label(), self.settings.mat_margin_in
+        ));
+        // Work area = the mat size the original sends (its job size, default 12×12 in).
         let width_in = 12u8;
         let height_in = 12u8;
-        // The selected material carries Design Space's own cut force in grams and a pass count.
+        // The selected material carries Design Space's own cut force in grams and a pass count. The
+        // force table is the drag blade's; for other tools (no captured calibration group) grams are
+        // 0, so the manual pressure is used instead.
         let all = materials::all_materials(&self.prefs.custom_materials);
         let mat = all.get(self.material).cloned();
+        let is_cut = matches!(op, Operation::Cut | Operation::Print);
         let grams = match &mat {
-            Some(m) if m.force_grams > 0 => m.force_grams,
+            Some(m) if m.force_grams > 0 && is_cut => m.force_grams,
             _ => self.settings.pressure_grams,
         };
-        // Turn grams into Z-encoder counts through the machine's own calibration. Use the live table
-        // when it's been read, else the captured drag-blade table so the count still matches Design
-        // Space. Fall back to the raw count only if there's no table and no grams.
-        let pressure = if !self.calibration.is_empty() {
+        let pressure = if is_cut && !self.calibration.is_empty() {
             machine::grams_to_counts(&self.calibration, grams).unwrap_or(0)
-        } else if grams > 0 {
+        } else if is_cut && grams > 0 {
             machine::grams_to_counts(&machine::DRAG_CUT_CALIBRATION, grams).unwrap_or(self.settings.pressure)
         } else {
             self.settings.pressure
         };
         let passes = mat.as_ref().map(|m| m.passes.max(1)).unwrap_or(1);
-        // Multi-cut: retrace the whole path once per pass (Design Space repeats the path too).
         let records = if passes > 1 {
             records.iter().cloned().cycle().take(records.len() * passes as usize).collect()
         } else {
             records
         };
-        if let Some(m) = &mat {
+        let profile = machine::OpProfile::for_op(op);
+        if !profile.verified {
             self.log.push(format!(
-                "Material: {} — {} g → {} counts{}.",
-                m.name,
-                grams,
-                pressure,
-                if passes > 1 { format!(", {passes} passes") } else { String::new() }
+                "Note: the {} tool state is derived from the decompile, not yet hardware-verified. Watch the first pass.",
+                op.label()
             ));
         }
-        let setup = machine::CutSetup { width_in, height_in, pressure };
-        let _ = self.machine.tx.send(Request::Cut { records, setup });
+        if let Some(m) = &mat {
+            if is_cut {
+                self.log.push(format!(
+                    "Material: {} — {} g → {} counts{}.",
+                    m.name, grams, pressure,
+                    if passes > 1 { format!(", {passes} passes") } else { String::new() }
+                ));
+            }
+        }
+        // Eject the mat only after the final pass (nothing left in the queue).
+        let unload_after = self.cut_queue.is_empty();
+        let setup = machine::CutSetup { width_in, height_in, pressure, profile };
+        let _ = self.machine.tx.send(Request::Cut { records, setup, unload_after });
     }
 }
 
@@ -5045,8 +5123,8 @@ impl App {
                         );
                         if go.clicked() {
                             if let Some(mat) = mats.get(self.mat_index) {
-                                let records = self.mat_cut_records(mat);
-                                self.stream_cut(records);
+                                let groups = self.mat_cut_groups(mat);
+                                self.stream_cut(groups);
                             } else {
                                 self.log.push("No mat to cut.".into());
                             }
@@ -5374,7 +5452,32 @@ impl App {
                             .color(MUTED()),
                         );
                     });
+                    ui.horizontal(|ui| {
+                        if secondary_button(ui, "Load / unload mat").clicked() {
+                            let _ = self.machine.tx.send(Request::MatButton);
+                        }
+                        ui.label(
+                            RichText::new("feeds a mat in, or ejects the one loaded (same as the machine's Load button)")
+                                .size(11.0)
+                                .color(MUTED()),
+                        );
+                    });
                 });
+                // Multi-tool job: after a pass, prompt for the tool change before the next one.
+                if let Some(next_op) = self.awaiting_tool {
+                    let tool = materials::tool_for_op(next_op, self.material_tool(), self.prefs.model.engraving_tool());
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if primary_button(ui, &format!("Continue — cut the {} pass", next_op.label())).clicked() {
+                            self.stream_next_pass();
+                        }
+                        ui.label(
+                            RichText::new(format!("load the {} first", tool.label()))
+                                .size(12.0)
+                                .color(MUTED()),
+                        );
+                    });
+                }
                 ui.add_space(4.0);
                 ui.label(RichText::new("Commands").size(13.0).strong().color(INK()));
                 ui.add_enabled_ui(self.connected.is_some(), |ui| {

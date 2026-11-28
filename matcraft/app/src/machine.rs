@@ -553,7 +553,7 @@ pub fn cut_probe(port: &str, kwrap_hex: &str, pressure: u16, wait: Duration) -> 
     }
     let square = vec![vec![(1.0f32, 1.0), (2.0, 1.0), (2.0, 2.0), (1.0, 2.0)]];
     let records = contours_to_records(&square, true);
-    let setup = CutSetup { width_in: 12, height_in: 12, pressure };
+    let setup = CutSetup::drag_cut(12, 12, pressure);
     let mut payloads = setup_payloads(&setup);
     let setup_n = payloads.len();
     payloads.extend(cut_job_payloads(&records, MULTIDRAW_MAX_RECORDS));
@@ -941,7 +941,10 @@ pub enum Request {
     Send { cmd: Cmd, theta: f32 },
     /// Stream a cut job: tool setup (pressure/speed), BeginDraw, MultiDrawVector batches, EndDraw,
     /// waiting for each command's acknowledgement. Records are in inches (see [`contours_to_records`]).
-    Cut { records: Vec<DrawRecord>, setup: CutSetup },
+    /// `unload_after` ejects the mat (0x85 01) once the whole job is acknowledged.
+    Cut { records: Vec<DrawRecord>, setup: CutSetup, unload_after: bool },
+    /// Simulate the Load/Unload button (0x85 01): feed the mat in, or eject it if one is loaded.
+    MatButton,
     /// Read the drag-blade pressure calibration (A0 indices 0x21..=0x30) from the machine.
     ReadCalibration,
     Disconnect,
@@ -958,6 +961,9 @@ pub enum Event {
     /// The drag-blade pressure calibration read from the machine, as (grams, counts) rows sorted by
     /// force. Empty if the machine didn't answer the A0 reads.
     Calibration { rows: Vec<(u16, u16)> },
+    /// A cut job finished: `ok` is true when every command was acknowledged (no stop/disconnect).
+    /// The app uses it to advance a multi-tool queue to the next pass.
+    CutDone { ok: bool },
 }
 
 pub struct MachineHandle {
@@ -1031,9 +1037,10 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                         Err(e) => send(Event::Disconnected(e)),
                     }
                 }
-                Request::Cut { records, setup } => {
+                Request::Cut { records, setup, unload_after } => {
                     let Some(p) = port.as_mut() else {
-                        send(Event::Log("Not connected: open the machine link before cutting.".into()));
+                        send(Event::Log("Not connected — press Connect first, then cut.".into()));
+                        send(Event::CutDone { ok: false });
                         continue;
                     };
                     // Tool prep: query position, reposition Y, home, and detect/seat the tool. Best
@@ -1161,6 +1168,7 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                             }
                         }
                     }
+                    let ok = disconnect.is_none() && stopped.is_none();
                     if let Some(e) = disconnect {
                         port = None;
                         send(Event::Disconnected(e));
@@ -1168,6 +1176,49 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                         send(Event::Log(format!("Cut stopped: {e}")));
                     } else {
                         send(Event::Log(format!("Cut job finished: all {total} commands acknowledged.")));
+                        // Eject the mat if asked — after a cut the mat is loaded, so the Load/Unload
+                        // button (0x85 01) safely feeds it back out.
+                        if unload_after {
+                            if let Some(p) = port.as_mut() {
+                                send(Event::Log("Unloading the mat (0x85 01)…".into()));
+                                let _ = p.write_all(&framed(&mat_button_body(), key.as_ref()));
+                                match read_reply(p.as_mut(), key.as_ref(), Duration::from_secs(15)) {
+                                    Ok(Some(reply)) => send(Event::Log(format!("← unload {}", hex(&reply)))),
+                                    Ok(None) => send(Event::Log("   unload: no reply".into())),
+                                    Err(e) => send(Event::Log(format!("   unload: {e}"))),
+                                }
+                            }
+                        }
+                    }
+                    send(Event::CutDone { ok });
+                }
+                Request::MatButton => {
+                    if port.is_none() {
+                        if let Some(link) = last_link.clone() {
+                            if let Ok((p, active)) = connect_link(&link, explicit_key, last_kwrap, Duration::from_secs(5)) {
+                                port = Some(p);
+                                key = active;
+                            }
+                        }
+                    }
+                    let Some(p) = port.as_mut() else {
+                        send(Event::Log("Not connected: open the machine link before loading a mat.".into()));
+                        continue;
+                    };
+                    send(Event::Log("Load/Unload mat (0x85 01): feeding in, or ejecting if a mat is loaded…".into()));
+                    match p.write_all(&framed(&mat_button_body(), key.as_ref())) {
+                        Ok(()) => match read_reply(p.as_mut(), key.as_ref(), Duration::from_secs(15)) {
+                            Ok(Some(reply)) => send(Event::Log(format!("← mat {}", hex(&reply)))),
+                            Ok(None) => send(Event::Log("   mat: no reply (the machine may still move the roller)".into())),
+                            Err(e) => {
+                                port = None;
+                                send(Event::Disconnected(e));
+                            }
+                        },
+                        Err(e) => {
+                            port = None;
+                            send(Event::Disconnected(format!("Write failed sending the mat button: {e}")));
+                        }
                     }
                 }
                 Request::ReadCalibration => {
@@ -1473,36 +1524,106 @@ pub const SET_TOOL_STATE: u8 = 0x37;
 pub const SET_FULL_TOOL_STATE: u8 = 0x3E;
 pub const CPR_TOGGLE: u8 = 0x3F;
 
-/// What the per-job setup needs: the work area in whole inches and the cut pressure (Z encoder
-/// counts) that goes in SetMachineState. Pressure 0 means "don't set it" — the machine won't cut.
+/// The per-tool command differences for one [`Operation`], read from CricutDevice.exe (setup switch
+/// 0x5a600, flag rows 0x6a480; see the side-session note P2-codex-findings.md). The drag-blade cut
+/// profile (`drag_cut`) is byte-for-byte the hardware-verified path; the others are **derived from
+/// the decompile** and marked `verified: false` until a matching tool is run on real hardware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpProfile {
+    /// SetMachineState (0x30) byte 1: `0x08 | raw_state | (mode_bit<<7)` as the original forms it.
+    pub state_byte1: u8,
+    /// SetMachineState (0x30) byte 10: the pressure-table selector (0 drag/pen, 3 score, 2/3 specialty).
+    pub selector: u8,
+    /// SetToolState (0x37) and SetFullToolState (0x3E) flags byte (0x02 default, 0x03 scoring wheel).
+    pub tool_flags: u8,
+    /// Use the engrave/deboss SetSpeedState (0x31) profile instead of the drag-knife one.
+    pub engrave_speed: bool,
+    /// Tool-detect (0xEA) reply code the firmware returns for this tool, if it distinguishes it
+    /// (0x04 scoring wheel, 0x06 debossing, 0x07 engraving); `None` for the drag blade/pen/stylus.
+    pub expect_tool: Option<u8>,
+    /// True only for the drag-blade cut, whose bytes are hardware-verified. False = derived only.
+    pub verified: bool,
+}
+
+impl OpProfile {
+    /// The hardware-verified drag-blade cut: `30` byte1 0x08 / selector 0, tool flags 0x02, drag speed.
+    pub const fn drag_cut() -> OpProfile {
+        OpProfile { state_byte1: 0x08, selector: 0x00, tool_flags: 0x02, engrave_speed: false, expect_tool: None, verified: true }
+    }
+
+    /// The tool-state/speed profile Design Space uses for an [`Operation`]. Everything but `Cut`
+    /// (and the pen `Draw`, whose bytes match the cut) is derived from the decompile — see the
+    /// P2 findings note; engrave/deboss selectors in particular are the unresolved 2-vs-3 guess.
+    pub fn for_op(op: crate::geometry::Operation) -> OpProfile {
+        use crate::geometry::Operation::*;
+        match op {
+            // Drag-blade cut and print-then-cut: the verified path.
+            Cut | Print => OpProfile::drag_cut(),
+            // Pen draw: DS emits the same setup bytes as the drag cut (byte1 0x08, selector 0,
+            // flags 0x02). Only the physical tool and force differ. Lowest-risk, hardware-testable.
+            Draw | Guide => OpProfile { verified: false, ..OpProfile::drag_cut() },
+            // Scoring wheel: raw_state 0 + mode bit → byte1 0x88; selector 3; flags 0x03; detect 0x04.
+            Score => OpProfile { state_byte1: 0x88, selector: 0x03, tool_flags: 0x03, engrave_speed: false, expect_tool: Some(0x04), verified: false },
+            // Engraving tip: raw_state 1 + mode bit → 0x89; selector 2 (unresolved); flags 0x02;
+            // engrave speed; detect 0x07.
+            Engrave => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x07), verified: false },
+            // Debossing tip: 0x89; selector 3 (unresolved); flags 0x02; engrave speed; detect 0x06.
+            Deboss => OpProfile { state_byte1: 0x89, selector: 0x03, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x06), verified: false },
+            // Perforation / wavy blades: no captured profile — fall back to the drag-blade setup.
+            Wave | Perforate => OpProfile { verified: false, ..OpProfile::drag_cut() },
+        }
+    }
+}
+
+/// What the per-job setup needs: the work area in whole inches, the cut pressure (Z encoder counts)
+/// that goes in SetMachineState, and the tool [`OpProfile`]. Pressure 0 means "don't set it" — the
+/// machine won't cut.
 #[derive(Clone, Copy, Debug)]
 pub struct CutSetup {
     pub width_in: u8,
     pub height_in: u8,
     pub pressure: u16,
+    /// The operation's tool-state/speed profile. Defaults to the drag-blade cut.
+    pub profile: OpProfile,
 }
 
-/// SetMachineState (0x30) for a drag blade: `30 08 00 00 W H 00 00 00 00 00 <pressure:u16 BE>`.
-/// Byte 1 `08` is the ordinary drag-blade flag/state; bytes 4–5 are the work-area width and height
-/// in inches; byte 10 is the pressure-table selector (0 for drag blade); the last two bytes are the
-/// cut pressure in Z encoder counts, big-endian.
-pub fn set_machine_state_body(width_in: u8, height_in: u8, pressure: u16) -> Vec<u8> {
+impl CutSetup {
+    /// A drag-blade cut setup (the P0/P1 default).
+    pub fn drag_cut(width_in: u8, height_in: u8, pressure: u16) -> CutSetup {
+        CutSetup { width_in, height_in, pressure, profile: OpProfile::drag_cut() }
+    }
+}
+
+/// SetMachineState (0x30): `30 <state> 00 00 W H 00 00 00 00 <selector> <pressure:u16 BE>`.
+/// Byte 1 `state` is the tool/flag state (0x08 drag blade; see [`OpProfile::state_byte1`]); bytes
+/// 4–5 are the work-area width and height in inches; byte 10 is the pressure-table `selector`
+/// (0 drag blade); the last two bytes are the cut pressure in Z encoder counts, big-endian.
+pub fn set_machine_state_body(width_in: u8, height_in: u8, pressure: u16, state: u8, selector: u8) -> Vec<u8> {
     vec![
-        SET_MACHINE_STATE, 0x08, 0x00, 0x00, width_in, height_in, 0x00, 0x00, 0x00, 0x00, 0x00,
+        SET_MACHINE_STATE, state, 0x00, 0x00, width_in, height_in, 0x00, 0x00, 0x00, 0x00, selector,
         (pressure >> 8) as u8, (pressure & 0xff) as u8,
     ]
 }
 
 /// SetSpeedState (0x31): the built-in drag-knife speed profile read from the original —
 /// `31` then five `0F` bytes, then 20 big-endian u16 words (cut/move velocity, cut/move
-/// acceleration; axis order X, Y, ZA, ZB, theta; each the profile value ×100).
-pub fn set_speed_state_body() -> Vec<u8> {
-    let words: [u16; 20] = [
+/// acceleration; axis order X, Y, ZA, ZB, theta; each the profile value ×100). With `engrave`
+/// true, the five words the engrave/deboss profile changes are patched in (words 5, 10, 14, 19, 20
+/// 1-based; CricutDevice.exe 0xf2b81/0xf2eb8) — slower engraving feed.
+pub fn set_speed_state_body(engrave: bool) -> Vec<u8> {
+    let mut words: [u16; 20] = [
         0x00D2, 0x00D2, 0x0190, 0x0190, 0x03E8, // cut velocity
         0x0190, 0x0190, 0x0190, 0x0190, 0x03E8, // move velocity
         0x0514, 0x0514, 0x07D0, 0x07D0, 0x09C4, // cut acceleration
         0x0F14, 0x0F14, 0x0F14, 0x0F14, 0x61A8, // move acceleration
     ];
+    if engrave {
+        words[4] = 0x0398; // word 5
+        words[9] = 0x0398; // word 10
+        words[13] = 0x03E8; // word 14
+        words[18] = 0x078A; // word 19
+        words[19] = 0x1194; // word 20
+    }
     let mut v = vec![SET_SPEED_STATE, 0x0F, 0x0F, 0x0F, 0x0F, 0x0F];
     for w in words {
         v.extend_from_slice(&w.to_be_bytes());
@@ -1510,19 +1631,20 @@ pub fn set_speed_state_body() -> Vec<u8> {
     v
 }
 
-/// SetToolState (0x37) for the built-in drag blade: flags `02` (centered_bl; tan_theta OFF — that
-/// bit is the tangential/rotary blade), then three zero big-endian f32 (lift threshold, parallel
-/// offset, lagging offset). Flags verified against a live Design Space vinyl cut (`37 02 …`).
-pub fn set_tool_state_body() -> Vec<u8> {
-    let mut v = vec![SET_TOOL_STATE, 0x02];
+/// SetToolState (0x37): `flags` byte (bit0 tan_theta, bit1 centered_bl, bit2 use_cal_offsets, bit3
+/// t_bias), then three zero big-endian f32 (lift threshold, parallel offset, lagging offset). The
+/// drag blade uses `0x02` (centered_bl; verified against a live DS vinyl cut); the scoring wheel
+/// uses `0x03`.
+pub fn set_tool_state_body(flags: u8) -> Vec<u8> {
+    let mut v = vec![SET_TOOL_STATE, flags];
     v.extend_from_slice(&[0u8; 12]);
     v
 }
 
-/// SetFullToolState (0x3E) for the drag blade: `3E 00 02`, three zero f32, then five zero node
-/// bytes. Flags `02` match the live Design Space vinyl cut (`3e 00 02 …`); not `03`.
-pub fn set_full_tool_state_body() -> Vec<u8> {
-    let mut v = vec![SET_FULL_TOOL_STATE, 0x00, 0x02];
+/// SetFullToolState (0x3E): `3E 00 <flags>`, three zero f32, then five zero node bytes. The drag
+/// blade uses flags `0x02` (verified `3e 00 02 …`); the scoring wheel uses `0x03`.
+pub fn set_full_tool_state_body(flags: u8) -> Vec<u8> {
+    let mut v = vec![SET_FULL_TOOL_STATE, 0x00, flags];
     v.extend_from_slice(&[0u8; 12]); // three zero f32
     v.extend_from_slice(&[0u8; 5]); // five node bytes
     v
@@ -1556,6 +1678,23 @@ pub const HOME_THETA: u8 = 0xF0;
 pub const TOOL_DETECT: u8 = 0xEA;
 /// Home selector for an initial drag-knife selection: `F0 08`.
 pub const HOME_INITIAL: u8 = 0x08;
+
+/// Simulate the machine's Load/Unload button (CricutDevice.exe 0xe09e0, `riMATCUTSimulateLoadButton
+/// Pressed`): `85 01`. The firmware feeds the mat IN when none is loaded and ejects it when one is,
+/// so the same command serves both Load and Unload — the caller decides by the machine's state.
+pub const MAT_BUTTON: u8 = 0x85;
+pub fn mat_button_body() -> Vec<u8> {
+    vec![MAT_BUTTON, 0x01]
+}
+
+/// Get machine status (CricutDevice.exe 0xf9d80): `60 00 00 00`. The reply carries the loaded/mat
+/// state the cut workflow polls before load and after unload. Kept for a future load-state poll.
+#[allow(dead_code)]
+pub const MACHINE_STATUS: u8 = 0x60;
+#[allow(dead_code)]
+pub fn machine_status_body() -> Vec<u8> {
+    vec![MACHINE_STATUS, 0x00, 0x00, 0x00]
+}
 
 pub fn position_query_body() -> Vec<u8> {
     vec![POSITION_QUERY]
@@ -1668,12 +1807,13 @@ pub fn setup_payloads(setup: &CutSetup) -> Vec<Vec<u8>> {
     if setup.pressure == 0 {
         return Vec::new();
     }
+    let p = setup.profile;
     let mut v = vec![
         vec![DRAW_END, 0, 0, 0], // pre-setup EndDraw: bring the draw state to a known point
-        set_machine_state_body(setup.width_in.max(1), setup.height_in.max(1), setup.pressure),
-        set_speed_state_body(),
-        set_tool_state_body(),
-        set_full_tool_state_body(),
+        set_machine_state_body(setup.width_in.max(1), setup.height_in.max(1), setup.pressure, p.state_byte1, p.selector),
+        set_speed_state_body(p.engrave_speed),
+        set_tool_state_body(p.tool_flags),
+        set_full_tool_state_body(p.tool_flags),
     ];
     for (index, value) in ATHENA_SETUP_WRITES {
         v.push(write_persistent_body(index, value));
@@ -1833,22 +1973,23 @@ mod tests {
 
     #[test]
     fn setup_commands_have_the_traced_layout() {
-        let m = set_machine_state_body(12, 12, 150);
+        let m = set_machine_state_body(12, 12, 150, 0x08, 0x00);
         // 30 08 00 00 0C 0C 00 00 00 00 00 <pressure BE> ; 13 bytes, pressure in the last two
         assert_eq!(m.len(), 13);
         assert_eq!(&m[..6], &[0x30, 0x08, 0x00, 0x00, 12, 12]);
+        assert_eq!(m[10], 0x00); // drag-blade pressure-table selector
         assert_eq!(&m[11..], &150u16.to_be_bytes());
-        assert_eq!(set_speed_state_body().len(), 6 + 40); // 31, five 0F, 20 u16
-        assert_eq!(set_speed_state_body()[0], 0x31);
+        assert_eq!(set_speed_state_body(false).len(), 6 + 40); // 31, five 0F, 20 u16
+        assert_eq!(set_speed_state_body(false)[0], 0x31);
         // Drag-blade flags are 0x02 (centered_bl; tangential bit off), verified against a live
         // Design Space vinyl cut (`37 02 …` / `3e 00 02 …`) — not 0x03.
-        assert_eq!(set_tool_state_body(), {
+        assert_eq!(set_tool_state_body(0x02), {
             let mut v = vec![0x37, 0x02];
             v.extend_from_slice(&[0u8; 12]);
             v
         });
-        assert_eq!(set_full_tool_state_body().len(), 20); // 3E 00 02 + 3 f32 + 5 nodes
-        assert_eq!(&set_full_tool_state_body()[..3], &[0x3E, 0x00, 0x02]);
+        assert_eq!(set_full_tool_state_body(0x02).len(), 20); // 3E 00 02 + 3 f32 + 5 nodes
+        assert_eq!(&set_full_tool_state_body(0x02)[..3], &[0x3E, 0x00, 0x02]);
         assert_eq!(cpr_toggle_body(), vec![0x3F, 0x00]);
     }
 
@@ -1877,14 +2018,52 @@ mod tests {
 
     #[test]
     fn setup_sequence_matches_the_original_and_is_skipped_at_zero_pressure() {
-        let s = setup_payloads(&CutSetup { width_in: 12, height_in: 12, pressure: 1039 });
+        let s = setup_payloads(&CutSetup::drag_cut(12, 12, 1039));
         let codes: Vec<u8> = s.iter().map(|c| c[0]).collect();
         // pre-EndDraw, machine/speed/tool/full-tool, four A1 writes, CPR
         assert_eq!(codes, vec![0x22, 0x30, 0x31, 0x37, 0x3E, 0xA1, 0xA1, 0xA1, 0xA1, 0x3F]);
+        // drag cut keeps the verified bytes: 0x30 byte1 0x08 / selector 0, tool flags 0x02
+        assert_eq!(s[1][1], 0x08);
+        assert_eq!(s[1][10], 0x00);
+        assert_eq!(s[3][1], 0x02);
         // the four A1 writes carry the original's fixed index/value pairs
         assert_eq!(write_persistent_body(0x005D, 10_000), vec![0xA1, 0x00, 0x5D, 0x00, 0x00, 0x27, 0x10]);
         assert_eq!(write_persistent_body(0x005F, 75_000), vec![0xA1, 0x00, 0x5F, 0x00, 0x01, 0x24, 0xF8]);
-        assert!(setup_payloads(&CutSetup { width_in: 6, height_in: 6, pressure: 0 }).is_empty());
+        assert!(setup_payloads(&CutSetup::drag_cut(6, 6, 0)).is_empty());
+    }
+
+    #[test]
+    fn op_profiles_match_the_decompiled_tool_states() {
+        use crate::geometry::Operation;
+        // Cut and pen Draw send the same (verified) drag-blade setup bytes; only Cut is verified.
+        let cut = OpProfile::for_op(Operation::Cut);
+        assert_eq!((cut.state_byte1, cut.selector, cut.tool_flags, cut.engrave_speed), (0x08, 0x00, 0x02, false));
+        assert!(cut.verified);
+        let draw = OpProfile::for_op(Operation::Draw);
+        assert_eq!((draw.state_byte1, draw.selector, draw.tool_flags), (0x08, 0x00, 0x02));
+        assert!(!draw.verified);
+        // Scoring wheel: 0x88 / selector 3 / flags 0x03 / detect 0x04.
+        let score = OpProfile::for_op(Operation::Score);
+        assert_eq!((score.state_byte1, score.selector, score.tool_flags, score.expect_tool), (0x88, 0x03, 0x03, Some(0x04)));
+        // Engrave/Deboss use the engrave speed profile and their detect codes.
+        assert!(OpProfile::for_op(Operation::Engrave).engrave_speed);
+        assert_eq!(OpProfile::for_op(Operation::Engrave).expect_tool, Some(0x07));
+        assert_eq!(OpProfile::for_op(Operation::Deboss).expect_tool, Some(0x06));
+        // The engrave speed profile patches the five traced words; drag leaves them.
+        let eng = set_speed_state_body(true);
+        assert_eq!(&eng[6 + 8..6 + 10], &0x0398u16.to_be_bytes()); // word 5
+        assert_eq!(&eng[6 + 38..6 + 40], &0x1194u16.to_be_bytes()); // word 20
+        // A Score setup carries the wheel's 0x88/selector 3/flags 0x03.
+        let s = setup_payloads(&CutSetup { width_in: 12, height_in: 12, pressure: 500, profile: OpProfile::for_op(Operation::Score) });
+        assert_eq!(s[1][1], 0x88);
+        assert_eq!(s[1][10], 0x03);
+        assert_eq!(s[3][1], 0x03);
+    }
+
+    #[test]
+    fn mat_button_and_status_bodies() {
+        assert_eq!(mat_button_body(), vec![0x85, 0x01]);
+        assert_eq!(machine_status_body(), vec![0x60, 0x00, 0x00, 0x00]);
     }
 
     #[test]
