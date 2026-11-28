@@ -1533,9 +1533,24 @@ pub fn framed(body: &[u8], key: Option<&[u8; 32]>) -> Vec<u8> {
 // a raw guessed count makes the Z servo hunt. (app/TOOL-PRESSURE.md, calibration decode.)
 
 pub const READ_PERSISTENT: u8 = 0xA0;
-/// Persistent-memory indices holding the drag-blade (tool group 2) pressure calibration.
-pub const DRAG_CAL_FIRST: u16 = 0x0021;
-pub const DRAG_CAL_LAST: u16 = 0x0030;
+/// Persistent-memory indices holding the drag-blade cut pressure calibration. This is the
+/// `LOW_CUT_FAT` group at positions 0x01..=0x10 — the group Design Space interpolates for a
+/// fine-point (drag) blade cut. (An earlier version read 0x21..=0x30, which is a different group
+/// (`LOW_ACC_FAT`) and gives far too low a count: a captured vinyl cut at 107 g = 3412 counts
+/// matches 0x01..=0x10, not 0x21..=0x30. See binary-check JOB-DECODED.md / the side-session note.)
+pub const DRAG_CAL_FIRST: u16 = 0x0001;
+pub const DRAG_CAL_LAST: u16 = 0x0010;
+
+/// The drag-blade cut calibration (grams → Z-encoder counts) read from this Maker's firmware
+/// (binary-check capture job_08, the `stored_pressures` group at positions 0x01..=0x10). Used as a
+/// fallback for grams→counts when the machine's live calibration hasn't been read, so material
+/// forces convert to the same counts Design Space sends without a round-trip. Sorted by grams.
+/// Interpolating 107 g gives 3412 counts — the value captured from a real Design Space vinyl cut.
+pub const DRAG_CUT_CALIBRATION: [(u16, u16); 16] = [
+    (72, 3114), (76, 3159), (81, 3180), (86, 3229), (97, 3320), (100, 3351), (114, 3473),
+    (132, 3613), (232, 4523), (250, 4698), (280, 4848), (299, 4946), (307, 4974), (331, 5096),
+    (363, 5176), (389, 5305),
+];
 
 /// Request body for Read Persistent Memory: `A0 <index:u16 BE>`.
 pub fn read_persistent_body(index: u16) -> Vec<u8> {
@@ -1755,6 +1770,18 @@ mod tests {
         assert_eq!(set_full_tool_state_body().len(), 20); // 3E 00 02 + 3 f32 + 5 nodes
         assert_eq!(&set_full_tool_state_body()[..3], &[0x3E, 0x00, 0x02]);
         assert_eq!(cpr_toggle_body(), vec![0x3F, 0x00]);
+    }
+
+    #[test]
+    fn drag_calibration_reproduces_design_space_counts() {
+        // 107 g (Design Space's vinyl force) must interpolate to 3412 counts — the value captured
+        // from a real Design Space vinyl cut (between 100 g→3351 and 114 g→3473).
+        assert_eq!(grams_to_counts(&DRAG_CUT_CALIBRATION, 107), Some(3412));
+        // Saturates at the ends of the table.
+        assert_eq!(grams_to_counts(&DRAG_CUT_CALIBRATION, 50), Some(3114));
+        assert_eq!(grams_to_counts(&DRAG_CUT_CALIBRATION, 500), Some(5305));
+        assert_eq!(DRAG_CAL_FIRST, 0x0001);
+        assert_eq!(DRAG_CAL_LAST, 0x0010);
     }
 
     #[test]

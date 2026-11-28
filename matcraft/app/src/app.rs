@@ -2385,12 +2385,39 @@ impl App {
         // design's extent — the firmware uses this for the cut, and 2×2 was a parity mismatch.
         let width_in = 12u8;
         let height_in = 12u8;
-        // Prefer grams via the machine's calibration; fall back to the raw count if it's unread.
-        let pressure = if self.calibration.is_empty() {
-            self.settings.pressure
-        } else {
-            machine::grams_to_counts(&self.calibration, self.settings.pressure_grams).unwrap_or(0)
+        // The selected material carries Design Space's own cut force in grams and a pass count.
+        let all = materials::all_materials(&self.prefs.custom_materials);
+        let mat = all.get(self.material).cloned();
+        let grams = match &mat {
+            Some(m) if m.force_grams > 0 => m.force_grams,
+            _ => self.settings.pressure_grams,
         };
+        // Turn grams into Z-encoder counts through the machine's own calibration. Use the live table
+        // when it's been read, else the captured drag-blade table so the count still matches Design
+        // Space. Fall back to the raw count only if there's no table and no grams.
+        let pressure = if !self.calibration.is_empty() {
+            machine::grams_to_counts(&self.calibration, grams).unwrap_or(0)
+        } else if grams > 0 {
+            machine::grams_to_counts(&machine::DRAG_CUT_CALIBRATION, grams).unwrap_or(self.settings.pressure)
+        } else {
+            self.settings.pressure
+        };
+        let passes = mat.as_ref().map(|m| m.passes.max(1)).unwrap_or(1);
+        // Multi-cut: retrace the whole path once per pass (Design Space repeats the path too).
+        let records = if passes > 1 {
+            records.iter().cloned().cycle().take(records.len() * passes as usize).collect()
+        } else {
+            records
+        };
+        if let Some(m) = &mat {
+            self.log.push(format!(
+                "Material: {} — {} g → {} counts{}.",
+                m.name,
+                grams,
+                pressure,
+                if passes > 1 { format!(", {passes} passes") } else { String::new() }
+            ));
+        }
         let setup = machine::CutSetup { width_in, height_in, pressure };
         let _ = self.machine.tx.send(Request::Cut { records, setup });
     }
@@ -4855,12 +4882,21 @@ impl App {
                     let m = all[self.material].clone();
                     card(ui, |ui| {
                         ui.label(RichText::new("Material").size(15.0).strong().color(INK()));
+                        let mut picked_grams: Option<u16> = None;
                         egui::ComboBox::from_id_salt("material").selected_text(m.name.as_str()).width(ui.available_width()).show_ui(ui, |ui| {
                             for (i, mm) in all.iter().enumerate() {
                                 let label = if mm.custom { format!("{} (yours)", mm.name) } else { mm.name.clone() };
-                                ui.selectable_value(&mut self.material, i, label);
+                                if ui.selectable_value(&mut self.material, i, label).clicked() && mm.force_grams > 0 {
+                                    picked_grams = Some(mm.force_grams);
+                                }
                             }
                         });
+                        // Picking a material sets the cut force to Design Space's value for it, so the
+                        // pressure shown in Machine settings follows the material (still overridable).
+                        if let Some(g) = picked_grams {
+                            self.settings.pressure_grams = g;
+                            self.save_settings();
+                        }
                         let m = all[self.material].clone();
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
