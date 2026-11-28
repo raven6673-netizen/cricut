@@ -867,6 +867,46 @@ fn confirm_connection(port: &mut dyn Port, key: Option<&[u8; 32]>, wait: Duratio
     }
 }
 
+/// Open a link's port (no handshake). Demo gets a pretend port.
+fn open_link(link: &Link) -> Result<Box<dyn Port>, String> {
+    match link {
+        Link::Rfcomm { mac, channel } => open_rfcomm(mac, *channel),
+        Link::Device { path } => open_device(path),
+        Link::Usb { port } => open_usb(port),
+        Link::Demo => Ok(Box::new(DemoPort { out: Vec::new() }) as Box<dyn Port>),
+    }
+}
+
+/// A short human name for a link, for status messages.
+fn link_name(link: &Link) -> String {
+    match link {
+        Link::Rfcomm { mac, .. } => mac.clone(),
+        Link::Device { path } => path.clone(),
+        Link::Usb { port } => format!("USB {}", if port.is_empty() { "machine".to_string() } else { port.clone() }),
+        Link::Demo => "Demo machine".into(),
+    }
+}
+
+/// Open the link and bring up a working session: run the `C7` New-AES handshake when a wrapping key
+/// is set (not for Demo), then confirm the machine answers a status read. Returns the open port and
+/// the active wire key (the unwrapped session key, the explicit key, or None). Used both for the
+/// first Connect and for a transparent reconnect after the link drops.
+fn connect_link(
+    link: &Link,
+    explicit_key: Option<[u8; 32]>,
+    kwrap: Option<[u8; 32]>,
+    wait: Duration,
+) -> Result<(Box<dyn Port>, Option<[u8; 32]>), String> {
+    let mut p = open_link(link)?;
+    let key = if let (Some(kw), false) = (kwrap, matches!(link, Link::Demo)) {
+        Some(establish_session(p.as_mut(), &kw, wait).map_err(|e| format!("Session setup failed: {e}"))?)
+    } else {
+        explicit_key
+    };
+    confirm_connection(p.as_mut(), key.as_ref(), wait)?;
+    Ok((p, key))
+}
+
 // ---------------------------------------------------------------- worker
 
 pub enum Request {
@@ -912,7 +952,30 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
         };
         let mut port: Option<Box<dyn Port>> = None;
         let mut key: Option<[u8; 32]> = None;
+        // Remember how we last connected so a dropped link can be reopened on the next action.
+        let mut last_link: Option<Link> = None;
+        let mut last_kwrap: Option<[u8; 32]> = None;
+        let mut explicit_key: Option<[u8; 32]> = None;
         while let Ok(req) = req_rx.recv() {
+            // Transparent reconnect: if the link went down (unplug/replug → os error 22), reopen it
+            // and re-run the New-AES handshake before any action that needs the port, so the next
+            // command recovers on its own instead of staying dead until the app is restarted.
+            if port.is_none()
+                && matches!(req, Request::Send { .. } | Request::Cut { .. } | Request::ReadCalibration)
+            {
+                if let Some(link) = last_link.clone() {
+                    send(Event::Log("Machine link was down — reopening and re-establishing the session…".into()));
+                    match connect_link(&link, explicit_key, last_kwrap, Duration::from_secs(5)) {
+                        Ok((p, active)) => {
+                            port = Some(p);
+                            key = active;
+                            send(Event::Connected(link_name(&link)));
+                            send(Event::Log("Reconnected to the machine.".into()));
+                        }
+                        Err(e) => send(Event::Log(format!("Couldn't reconnect: {e} — is the machine on and plugged in?"))),
+                    }
+                }
+            }
             match req {
                 #[cfg(target_os = "linux")]
                 Request::Pair { mac } => {
@@ -923,56 +986,24 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                 }
                 Request::Connect { link, key: k, kwrap } => {
                     port = None;
-                    key = k;
-                    let opened = match &link {
-                        Link::Rfcomm { mac, channel } => {
-                            send(Event::Log(format!("Connecting to {mac} (RFCOMM channel {channel})…")));
-                            open_rfcomm(mac, *channel)
-                        }
-                        Link::Device { path } => {
-                            send(Event::Log(format!("Opening {path}…")));
-                            open_device(path)
-                        }
-                        Link::Usb { port } => {
-                            send(Event::Log(format!("Opening USB {}…", if port.is_empty() { "(finding the machine)" } else { port })));
-                            open_usb(port)
-                        }
-                        Link::Demo => Ok(Box::new(DemoPort { out: Vec::new() }) as Box<dyn Port>),
-                    };
-                    match opened {
-                        Ok(mut p) => {
-                            // If a wrapping key is set, run the C7 New-AES handshake and unwrap the
-                            // per-session wire key the machine delivers. Demo has no handshake.
-                            let setup = if let (Some(kw), false) = (kwrap, matches!(link, Link::Demo)) {
-                                send(Event::Log("Establishing encrypted session (C7 New-AES)…".into()));
-                                match establish_session(p.as_mut(), &kw, Duration::from_secs(5)) {
-                                    Ok(wk) => {
-                                        key = Some(wk);
-                                        send(Event::Log("Encrypted session established: per-session key unwrapped.".into()));
-                                        Ok(())
-                                    }
-                                    Err(e) => Err(format!("Session setup failed: {e}")),
-                                }
-                            } else {
-                                Ok(())
-                            };
-                            let verified = setup.and_then(|()| {
-                                send(Event::Log("Checking for a machine status reply…".into()));
-                                confirm_connection(p.as_mut(), key.as_ref(), Duration::from_secs(5))
-                            });
-                            match verified {
-                                Ok(()) => {
-                                    let name = match &link {
-                                        Link::Rfcomm { mac, .. } => mac.clone(),
-                                        Link::Device { path } => path.clone(),
-                                        Link::Usb { port } => format!("USB {}", if port.is_empty() { "machine".to_string() } else { port.clone() }),
-                                        Link::Demo => "Demo machine".into(),
-                                    };
-                                    port = Some(p);
-                                    send(Event::Connected(name));
-                                }
-                                Err(e) => send(Event::Disconnected(e)),
-                            }
+                    send(Event::Log(match &link {
+                        Link::Rfcomm { mac, channel } => format!("Connecting to {mac} (RFCOMM channel {channel})…"),
+                        Link::Device { path } => format!("Opening {path}…"),
+                        Link::Usb { port } => format!("Opening USB {}…", if port.is_empty() { "(finding the machine)".to_string() } else { port.clone() }),
+                        Link::Demo => "Starting the demo machine…".into(),
+                    }));
+                    if kwrap.is_some() && !matches!(link, Link::Demo) {
+                        send(Event::Log("Establishing encrypted session (C7 New-AES)…".into()));
+                    }
+                    match connect_link(&link, k, kwrap, Duration::from_secs(5)) {
+                        Ok((p, active)) => {
+                            port = Some(p);
+                            key = active;
+                            // Remember a working connection so the link can be reopened after a drop.
+                            last_link = Some(link.clone());
+                            last_kwrap = kwrap;
+                            explicit_key = k;
+                            send(Event::Connected(link_name(&link)));
                         }
                         Err(e) => send(Event::Disconnected(e)),
                     }
@@ -1172,6 +1203,7 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                 }
                 Request::Disconnect => {
                     port = None;
+                    last_link = None; // a deliberate disconnect shouldn't auto-reconnect
                     send(Event::Disconnected("Disconnected.".into()));
                 }
                 Request::Send { cmd, theta } => {
@@ -1770,6 +1802,17 @@ mod tests {
         assert_eq!(set_full_tool_state_body().len(), 20); // 3E 00 02 + 3 f32 + 5 nodes
         assert_eq!(&set_full_tool_state_body()[..3], &[0x3E, 0x00, 0x02]);
         assert_eq!(cpr_toggle_body(), vec![0x3F, 0x00]);
+    }
+
+    #[test]
+    fn connect_link_brings_up_a_demo_session() {
+        // connect_link is what both the first connect and the transparent reconnect use: open the
+        // link and confirm the machine answers. Demo has no handshake, so the key stays None.
+        let (mut port, key) = connect_link(&Link::Demo, None, None, Duration::from_millis(50))
+            .expect("demo link should come up");
+        assert!(key.is_none());
+        // The port is live: a status read is answered.
+        assert!(confirm_connection(port.as_mut(), None, Duration::from_millis(50)).is_ok());
     }
 
     #[test]
