@@ -158,7 +158,7 @@ pub fn open_encrypted(body: &[u8], key: &[u8; 32]) -> Result<Vec<u8>, String> {
     let n = buf.len();
     let sum = buf[..n - 1].iter().fold(0u8, |a, b| a.wrapping_add(*b));
     if sum != buf[n - 1] {
-        return Err("reply checksum mismatch (wrong key?)".into());
+        return Err("the machine's reply didn't decrypt — wrong session/wrapping key (Kwrap). Re-derive it in Settings → Encryption.".into());
     }
     if n > 1 && buf[0] != 0 {
         buf.swap(0, 1);
@@ -773,7 +773,25 @@ fn serial_open_error(port: &str, err: &str) -> String {
              'dialout' group once, then log out and back in. On Bazzite: \
              grep -E '^dialout:' /usr/lib/group | sudo tee -a /etc/group && sudo usermod -aG dialout $USER");
     }
-    format!("Couldn't open {port}: {err}. Is another program (like the original app) using it?")
+    let lower = err.to_lowercase();
+    // Windows reports a port held by another app as "Access is denied." (os error 5); other OSes
+    // say "busy"/"in use". Design Space keeps the machine's port open the whole time it runs.
+    if denied || lower.contains("access is denied") || lower.contains("busy") || lower.contains("in use") {
+        return format!(
+            "Couldn't open {port}: it's in use by another program. Close Design Space completely \
+             (it holds the machine's port while open), then press Connect again."
+        );
+    }
+    if lower.contains("not found") || lower.contains("no such") || lower.contains("cannot find") || lower.contains("does not exist") {
+        return format!(
+            "No machine on {port} — is it powered on and plugged in? Check the COM port in Windows \
+             Device Manager (under Ports), and set it in Machine settings if it differs."
+        );
+    }
+    format!(
+        "Couldn't open {port}: {err}. Is the machine on and plugged in, and is Design Space closed? \
+         (Design Space holds the port while it's open.)"
+    )
 }
 
 fn open_device(path: &str) -> Result<Box<dyn Port>, String> {
@@ -815,7 +833,12 @@ pub fn unwrap_wire_key(body: &[u8], kwrap: &[u8; 32]) -> Result<[u8; 32], String
     }
     let off = p[0] as usize;
     if off > 16 || off + 32 > p.len() {
-        return Err(format!("unwrapped offset {off} is out of range — wrong wrapping key for this machine?"));
+        return Err(
+            "the session key didn't unwrap (the wrapping key is wrong for this machine). Re-derive \
+             the Kwrap: Settings → Encryption → “Import from Design Space profile”, or run \
+             `matcraft --derive-kwrap`."
+                .into(),
+        );
     }
     let mut key = [0u8; 32];
     key.copy_from_slice(&p[off..off + 32]);
@@ -899,7 +922,7 @@ fn connect_link(
 ) -> Result<(Box<dyn Port>, Option<[u8; 32]>), String> {
     let mut p = open_link(link)?;
     let key = if let (Some(kw), false) = (kwrap, matches!(link, Link::Demo)) {
-        Some(establish_session(p.as_mut(), &kw, wait).map_err(|e| format!("Session setup failed: {e}"))?)
+        Some(establish_session(p.as_mut(), &kw, wait).map_err(|e| format!("Couldn't start the encrypted session — {e}"))?)
     } else {
         explicit_key
     };
@@ -1208,7 +1231,7 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                 }
                 Request::Send { cmd, theta } => {
                     let Some(p) = port.as_mut() else {
-                        send(Event::Log("Not connected.".into()));
+                        send(Event::Log("Not connected — press Connect first.".into()));
                         continue;
                     };
                     let body = payload(cmd, theta);
