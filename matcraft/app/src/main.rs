@@ -7,6 +7,7 @@ mod fonts;
 mod imaging;
 mod mechanics_check;
 mod geometry;
+mod kwrap;
 mod machine;
 mod materials;
 
@@ -102,6 +103,38 @@ fn main() -> eframe::Result<()> {
         let port = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
         let kwrap = args.get(i + 2).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
         for line in machine::new_aes_probe(&port, &kwrap, std::time::Duration::from_secs(5)) {
+            println!("{line}");
+        }
+        return Ok(());
+    }
+    // `--derive-kwrap`: derive this machine's device wrapping key (Kwrap) from the local Design
+    // Space profile and print it as 64 hex chars — no Frida, no manual paste. Pass an optional
+    // serial (hex) for machines whose key row substitutes serial bytes (mode 5).
+    if let Some(i) = args.iter().position(|a| a == "--derive-kwrap") {
+        let serial_hex = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned();
+        let serial = serial_hex.as_ref().map(|s| {
+            let clean: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+            (0..clean.len() / 2).map(|j| u8::from_str_radix(&clean[j * 2..j * 2 + 2], 16).unwrap_or(0)).collect::<Vec<u8>>()
+        });
+        match kwrap::derive_kwrap_from_local(serial.as_deref()) {
+            Ok(k) => {
+                println!("{}", k.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Couldn't derive the wrapping key: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // `--cut <COMport> <Kwrap_hex> [pressure]`: establish the session and stream a 1-inch test
+    // square over the encrypted link. Pressure defaults to 0 (motion only, tool up — nothing cut);
+    // pass a non-zero pressure only with scrap material loaded.
+    if let Some(i) = args.iter().position(|a| a == "--cut") {
+        let port = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+        let kwrap = args.get(i + 2).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
+        let pressure = args.get(i + 3).and_then(|a| a.parse::<u16>().ok()).unwrap_or(0);
+        for line in machine::cut_probe(&port, &kwrap, pressure, std::time::Duration::from_secs(5)) {
             println!("{line}");
         }
         return Ok(());

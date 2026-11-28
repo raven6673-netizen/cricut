@@ -3,6 +3,7 @@
 use crate::fonts;
 use crate::geometry::{self, Combine, Contour, Operation, ShapeKind, TextAlign, TextOpts};
 use crate::imaging::{self, Cleanup, Picture};
+use crate::kwrap;
 use crate::machine::{self, Cmd, Event, Link, MachineHandle, Request};
 use crate::materials::{self, MATERIALS};
 use egui::epaint::Shadow;
@@ -5160,11 +5161,31 @@ impl App {
                 }
                 ui.collapsing("Encryption", |ui| {
                     ui.label(
-                        RichText::new("The machine encrypts its messages (AES-256). Paste this machine's 64-character device wrapping key here; MatCraft then runs the New-AES handshake and unwraps a fresh session key automatically on each connect. Leave it empty to talk unencrypted.")
+                        RichText::new("The machine encrypts its messages (AES-256). MatCraft runs the New-AES handshake and unwraps a fresh session key automatically on each connect, using this machine's device wrapping key. Import it from Design Space below, or paste it as 64 hex characters. Leave it empty to talk unencrypted.")
                             .size(12.5)
                             .color(MUTED()),
                     );
                     ui.add(egui::TextEdit::singleline(&mut self.settings.key_hex).password(true).desired_width(f32::INFINITY));
+                    ui.horizontal(|ui| {
+                        if ui.button("Import from Design Space profile").clicked() {
+                            // The serial is only needed for machines whose key row substitutes
+                            // serial bytes; pass it when a machine is plugged in by USB.
+                            let serial = machine::find_usb_machines().into_iter().find_map(|m| (!m.serial.is_empty()).then_some(m.serial));
+                            match kwrap::derive_kwrap_from_local(serial.as_deref().map(str::as_bytes)) {
+                                Ok(k) => {
+                                    self.settings.key_hex = k.iter().map(|b| format!("{b:02x}")).collect();
+                                    self.save_settings();
+                                    self.log.push("Imported this machine's wrapping key from the Design Space profile.".into());
+                                }
+                                Err(e) => self.log.push(format!("Couldn't import the wrapping key: {e}")),
+                            }
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Derives the key from your local Design Space profile — no extra tools needed. Design Space must have run and signed in on this computer at least once.")
+                            .size(11.5)
+                            .color(MUTED()),
+                    );
                 });
                 ui.collapsing("Serial number & activation", |ui| {
                     let usb = machine::find_usb_machines();
