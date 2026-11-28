@@ -1758,6 +1758,23 @@ mod tests {
     }
 
     #[test]
+    fn two_contours_lift_the_blade_between_them() {
+        // Two separate squares: the travel from the first square's end to the second square's start
+        // must be tool-UP (a 0x02 move), so there is no drag line between them. The join is the
+        // first square's terminal move (recs[5]) followed by the second square's leading move
+        // (recs[6]) — both VEC_MOVE, both tool-up.
+        let squares = vec![
+            vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            vec![(3.0, 0.0), (4.0, 0.0), (4.0, 1.0), (3.0, 1.0)],
+        ];
+        let recs = contours_to_records(&squares, true);
+        assert_eq!(recs.len(), 12);
+        assert_eq!(recs[5].0, VEC_MOVE); // terminal move of square 1
+        assert_eq!(recs[6].0, VEC_MOVE); // leading move of square 2 (travel to it, tool up)
+        assert_eq!((recs[6].1, recs[6].2), (3.0, 0.0)); // lands at square 2's start
+    }
+
+    #[test]
     fn multidraw_record_layout() {
         // one line record to (1.0, 0.0): code, kind, x f32 LE, y f32 LE = 1 + 9 bytes
         let body = multidraw_body(&[(VEC_LINE, 1.0, 0.0)]);
