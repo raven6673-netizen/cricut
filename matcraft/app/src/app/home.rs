@@ -342,8 +342,8 @@ impl App {
         egui::CentralPanel::no_frame().frame(egui::Frame::NONE.fill(BG())).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 let full_w = ui.available_width();
-                // the welcome band
-                let (band, _) = ui.allocate_exact_size(vec2(full_w, 250.0), Sense::hover());
+                // the welcome band (title + search); the four ways in sit below it as cards
+                let (band, _) = ui.allocate_exact_size(vec2(full_w, 170.0), Sense::hover());
                 let p = ui.painter();
                 let mut mesh = Mesh::default();
                 let top = Color32::from_rgb(0x0d, 0x8a, 0x5b);
@@ -376,9 +376,9 @@ impl App {
                     wm.add_triangle(a + 1, a + 3, a + 2);
                 }
                 p.add(Shape::mesh(wm));
-                p.text(band.center_top() + vec2(0.0, 40.0), Align2::CENTER_CENTER, "What do you want to make?", FontId::proportional(24.0), Color32::WHITE);
+                p.text(band.center_top() + vec2(0.0, 48.0), Align2::CENTER_CENTER, "What do you want to make?", FontId::proportional(24.0), Color32::WHITE);
                 // search box
-                let sr = Rect::from_center_size(band.center_top() + vec2(0.0, 84.0), vec2(460.0, 38.0));
+                let sr = Rect::from_center_size(band.center_top() + vec2(0.0, 104.0), vec2(460.0, 38.0));
                 let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(sr));
                 sui.add(
                     egui::TextEdit::singleline(&mut self.home_search)
@@ -387,31 +387,65 @@ impl App {
                         .margin(Margin::symmetric(14, 9))
                         .font(FontId::proportional(14.0)),
                 );
-                // project type buttons
-                let n = ProjectType::ALL.len() as f32;
-                let spacing = 100.0;
-                let start_x = band.center().x - (n - 1.0) * spacing / 2.0;
-                let mut open: Option<ProjectType> = None;
-                for (k, t) in ProjectType::ALL.iter().enumerate() {
-                    let c = pos2(start_x + k as f32 * spacing, band.top() + 168.0);
-                    let r = Rect::from_center_size(c + vec2(0.0, 14.0), vec2(92.0, 92.0));
-                    let resp = ui.interact(r, egui::Id::unique(("home-type", k)), Sense::click());
-                    let hovered = resp.hovered();
-                    ui.painter().circle_filled(c, 24.0, if hovered { ACCENT_DARK() } else { ACCENT });
-                    draw_template_icon(ui.painter(), Rect::from_center_size(c, vec2(26.0, 26.0)), type_icon(*t), Color32::WHITE);
-                    let g = ui.painter().layout(t.label().to_string(), FontId::proportional(12.0), INK(), 90.0);
-                    let gw = g.size().x;
-                    ui.painter().galley(pos2(c.x - gw / 2.0, c.y + 30.0), g, INK());
-                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        open = Some(*t);
-                    }
-                }
-                if let Some(t) = open {
-                    if t == ProjectType::Blank {
+                // Four ways into the app, each a distinct entry point (item E): a blank canvas, an
+                // image/SVG upload, the project-type picker, and recent saved projects. Each card has
+                // its own accent colour and icon so they read as four different starting angles.
+                ui.add_space(16.0);
+                let mut action: Option<u8> = None;
+                egui::Frame::NONE.inner_margin(Margin::symmetric(40, 0)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let cards: [(&str, &str, &str, Color32); 4] = [
+                        ("Blank Canvas", "Start from scratch on an empty mat.", "New", ACCENT),
+                        ("Upload Image or SVG", "Bring in an SVG, DXF or photo to cut.", "Upload", Color32::from_rgb(0x3f, 0x8c, 0xdc)),
+                        ("Project Types", "Cards, vinyl, iron-on, engraving & more.", "Shapes", Color32::from_rgb(0xe0, 0x8a, 0x1e)),
+                        ("Recent Projects", "Open something you saved in My Stuff.", "Projects", Color32::from_rgb(0x8e, 0x5c, 0xd6)),
+                    ];
+                    let gap = 16.0;
+                    let cw = ((ui.available_width() - gap * 3.0) / 4.0).max(150.0);
+                    let ch = 148.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (k, (title, sub, icon, accent)) in cards.iter().enumerate() {
+                            let (r, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
+                            let hovered = resp.hovered();
+                            if hovered {
+                                ui.painter().add(shadow(14, 32).as_shape(r, CornerRadius::same(14)));
+                            }
+                            ui.painter().rect_filled(r, 14.0, SURFACE());
+                            ui.painter().rect_stroke(r, 14.0, Stroke::new(if hovered { 2.0 } else { 1.0 }, if hovered { *accent } else { BORDER() }), StrokeKind::Inside);
+                            // accent strip across the top so each card is distinct at a glance
+                            let strip = Rect::from_min_max(r.min, pos2(r.right(), r.top() + 6.0));
+                            ui.painter().rect_filled(strip, CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, *accent);
+                            // icon in an accent-tinted disc
+                            let ic = pos2(r.left() + 36.0, r.top() + 50.0);
+                            ui.painter().circle_filled(ic, 22.0, accent.gamma_multiply(0.18));
+                            draw_icon(ui.painter(), ic, icon, *accent);
+                            ui.painter().text(pos2(r.left() + 18.0, r.top() + 84.0), Align2::LEFT_TOP, *title, FontId::proportional(15.5), INK());
+                            let g = ui.painter().layout(sub.to_string(), FontId::proportional(12.0), MUTED(), r.width() - 34.0);
+                            ui.painter().galley(pos2(r.left() + 18.0, r.top() + 108.0), g, MUTED());
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                action = Some(k as u8);
+                            }
+                        }
+                    });
+                });
+                match action {
+                    Some(0) => {
                         self.start_project(ProjectType::Blank, None, Vec2::ZERO);
-                    } else {
-                        self.open_new_project(Some(t));
+                        return;
                     }
+                    Some(1) => {
+                        self.start_project(ProjectType::Blank, None, Vec2::ZERO);
+                        self.drawer = Drawer::Upload;
+                        return;
+                    }
+                    Some(2) => self.open_new_project(None),
+                    Some(3) => {
+                        self.my_stuff = None;
+                        self.screen = Screen::MyStuff;
+                        return;
+                    }
+                    _ => {}
                 }
 
                 ui.add_space(18.0);
