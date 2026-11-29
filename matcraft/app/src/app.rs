@@ -3047,6 +3047,10 @@ impl App {
             .frame(egui::Frame::NONE.fill(HEADER).inner_margin(Margin::symmetric(18, 8)))
             .show(ui, |ui| {
                 let full = ui.max_rect();
+                // The step tracker is painted over the centre of the header; remember where the
+                // left cluster ends and the right cluster begins so it never overlaps them.
+                let mut left_end = full.left();
+                let mut right_start = full.right();
                 ui.horizontal_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                     ui.painter().rect_filled(r, 9.0, ACCENT);
@@ -3076,7 +3080,8 @@ impl App {
                     if matches!(self.screen, Screen::Design | Screen::Make) && self.project_type != ProjectType::Blank {
                         badge(ui, self.project_type.label(), Color32::from_rgb(0x8f, 0xe3, 0xb8));
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    left_end = ui.cursor().min.x;
+                    let right = ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         match self.screen {
                             Screen::Design => {
                                 if primary_button(ui, "Make it  >").clicked() {
@@ -3137,32 +3142,42 @@ impl App {
                             self.toggle_dark(&ctx);
                         }
                     });
+                    right_start = right.response.rect.left();
                 });
                 let steps = [("1", "Design", self.screen == Screen::Design), ("2", "Prepare mats", self.screen == Screen::Make), ("3", "Cut", false)];
-                let w = 380.0;
-                let mut x = full.center().x - w / 2.0;
                 let y = full.center().y;
                 let p = ui.painter();
-                for (n, (num, label, active)) in steps.iter().enumerate() {
-                    let done = n == 0 && self.screen == Screen::Make;
-                    let circle = if *active { ACCENT } else if done { ACCENT_DARK() } else { HEADER_2 };
-                    let cc = pos2(x + 11.0, y);
-                    p.circle_filled(cc, 11.0, circle);
-                    if done {
-                        let st = Stroke::new(2.0, Color32::WHITE);
-                        p.line_segment([cc + vec2(-4.5, 0.5), cc + vec2(-1.5, 3.5)], st);
-                        p.line_segment([cc + vec2(-1.5, 3.5), cc + vec2(4.5, -3.5)], st);
-                    } else {
-                        p.text(cc, Align2::CENTER_CENTER, *num, FontId::proportional(12.0), Color32::WHITE);
-                    }
-                    let tc = if *active { Color32::WHITE } else { Color32::from_gray(150) };
-                    let g = p.layout_no_wrap(label.to_string(), FontId::proportional(13.0), tc);
-                    let tw = g.size().x;
-                    p.galley(pos2(x + 28.0, y - g.size().y / 2.0), g, tc);
-                    x += 28.0 + tw + 14.0;
-                    if n < 2 {
-                        p.line_segment([pos2(x, y), pos2(x + 22.0, y)], Stroke::new(1.5, HEADER_2));
-                        x += 36.0;
+                // Measure the tracker so we can centre it in the gap between the clusters and
+                // drop it when the window is too narrow, rather than painting over the buttons.
+                let label_w: Vec<f32> = steps
+                    .iter()
+                    .map(|(_, l, _)| p.layout_no_wrap(l.to_string(), FontId::proportional(13.0), Color32::WHITE).size().x)
+                    .collect();
+                let tracker_w: f32 = label_w.iter().map(|w| 42.0 + w).sum::<f32>() + 2.0 * 36.0;
+                let gap_l = left_end + 14.0;
+                let gap_r = right_start - 14.0;
+                if gap_r - gap_l >= tracker_w {
+                    let mut x = (gap_l + gap_r) / 2.0 - tracker_w / 2.0;
+                    for (n, (num, label, active)) in steps.iter().enumerate() {
+                        let done = n == 0 && self.screen == Screen::Make;
+                        let circle = if *active { ACCENT } else if done { ACCENT_DARK() } else { HEADER_2 };
+                        let cc = pos2(x + 11.0, y);
+                        p.circle_filled(cc, 11.0, circle);
+                        if done {
+                            let st = Stroke::new(2.0, Color32::WHITE);
+                            p.line_segment([cc + vec2(-4.5, 0.5), cc + vec2(-1.5, 3.5)], st);
+                            p.line_segment([cc + vec2(-1.5, 3.5), cc + vec2(4.5, -3.5)], st);
+                        } else {
+                            p.text(cc, Align2::CENTER_CENTER, *num, FontId::proportional(12.0), Color32::WHITE);
+                        }
+                        let tc = if *active { Color32::WHITE } else { Color32::from_gray(150) };
+                        let g = p.layout_no_wrap(label.to_string(), FontId::proportional(13.0), tc);
+                        p.galley(pos2(x + 28.0, y - g.size().y / 2.0), g, tc);
+                        x += 28.0 + label_w[n] + 14.0;
+                        if n < 2 {
+                            p.line_segment([pos2(x, y), pos2(x + 22.0, y)], Stroke::new(1.5, HEADER_2));
+                            x += 36.0;
+                        }
                     }
                 }
             });

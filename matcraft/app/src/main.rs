@@ -178,9 +178,19 @@ fn main() -> eframe::Result<()> {
     }
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
 
+    // `--size <W>x<H>`: open at a specific window size (pairs with --screenshot to check
+    // how the layout holds up when the window is small). Defaults to 1440x900.
+    let size = args
+        .iter()
+        .position(|a| a == "--size")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.split_once(['x', 'X']))
+        .and_then(|(w, h)| Some([w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?]))
+        .unwrap_or([1440.0, 900.0]);
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MatCraft")
-        .with_inner_size([1440.0, 900.0])
+        .with_inner_size(size)
         .with_min_inner_size([980.0, 620.0])
         .with_drag_and_drop(true);
     if shot.is_some() {
