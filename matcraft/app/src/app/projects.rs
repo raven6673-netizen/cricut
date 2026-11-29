@@ -307,6 +307,9 @@ pub struct Prefs {
     pub load: LoadType,
     pub page: PageSize,
     pub custom_materials: Vec<crate::materials::CustomMaterial>,
+    /// Which home-screen layout the user prefers (1..=4). Four designs are offered; the user picks
+    /// one from the Home rail and it's remembered here.
+    pub home_variant: u8,
 }
 
 impl Default for Prefs {
@@ -322,6 +325,7 @@ impl Default for Prefs {
             load: LoadType::Mat12,
             page: PageSize::Letter,
             custom_materials: Vec::new(),
+            home_variant: 1,
         }
     }
 }

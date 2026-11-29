@@ -347,6 +347,37 @@ impl App {
                 if nav(ui, "Compare", self.show_compare) {
                     self.show_compare = !self.show_compare;
                 }
+                // Home-layout chooser: four home designs are offered; the user picks one here and it
+                // is remembered (prefs). Only shown while on Home so it doesn't clutter My Stuff.
+                if self.screen == Screen::Home {
+                    ui.add_space(10.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().rect_filled(r, 0.0, BORDER());
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("HOME LAYOUT").size(10.5).strong().color(MUTED()));
+                    ui.add_space(4.0);
+                    let mut pick: Option<u8> = None;
+                    for (i, name) in ["Studio", "Gallery", "Outcomes", "Console"].iter().enumerate() {
+                        let v = (i + 1) as u8;
+                        let active = self.prefs.home_variant == v;
+                        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                        if active {
+                            ui.painter().rect_filled(r, 8.0, ACCENT_SOFT());
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(r, 8.0, SUBTLE());
+                        }
+                        let fg = if active { ACCENT_DARK() } else { INK() };
+                        ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, format!("{v}"), FontId::proportional(12.0), if active { ACCENT_DARK() } else { MUTED() });
+                        ui.painter().text(r.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, *name, FontId::proportional(13.0), fg);
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            pick = Some(v);
+                        }
+                    }
+                    if let Some(v) = pick {
+                        self.prefs.home_variant = v;
+                        self.save_prefs();
+                    }
+                }
             });
     }
 
@@ -355,7 +386,7 @@ impl App {
         if self.my_stuff.is_none() {
             self.scan_my_stuff();
         }
-        let variant = self.home_variant;
+        let variant = self.prefs.home_variant;
         let act = egui::CentralPanel::no_frame()
             .frame(egui::Frame::NONE.fill(BG()))
             .show(ui, |ui| {

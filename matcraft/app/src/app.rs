@@ -850,9 +850,6 @@ pub struct App {
     last_saved_json: String,
     my_stuff: Option<Vec<SavedProject>>,
     home_search: String,
-    /// Which home-screen iteration to render (1..=4). Picked with `--home-variant N`; these are the
-    /// four home designs offered for the user to choose between.
-    home_variant: u8,
     autoconnect_tried: bool,
     /// A background connect is in flight (item A1): suppresses duplicate auto-connect attempts until
     /// the worker reports Connected or Disconnected.
@@ -1013,7 +1010,6 @@ impl App {
             last_saved_json: String::new(),
             my_stuff: None,
             home_search: String::new(),
-            home_variant: 1,
             autoconnect_tried: false,
             connecting: false,
         };
@@ -1209,7 +1205,7 @@ impl App {
     /// Choose which home-screen iteration to show (used by `--home-variant N`, for the screenshots
     /// that let the user compare the four home designs).
     pub fn set_home_variant(&mut self, n: u8) {
-        self.home_variant = n.clamp(1, 4);
+        self.prefs.home_variant = n.clamp(1, 4);
         self.screen = Screen::Home;
     }
 
