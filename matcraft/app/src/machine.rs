@@ -1374,10 +1374,18 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                             let (ok, status) = match (bytes.first().copied(), bytes.get(1).copied()) {
                                 (Some(c), s) if c == cmd.code() => (true, s),
                                 (Some(0x00), Some(c)) if c == cmd.code() => (true, bytes.get(2).copied()),
+                                // Newer models order some replies `<status> <code> …` with a nonzero
+                                // lead byte (e.g. Home theta). Design Space's receive path swaps the
+                                // first two decrypted bytes in exactly this case, so accept it too —
+                                // the displaced lead byte is the status.
+                                (Some(lead), Some(c)) if lead != 0 && c == cmd.code() => (true, Some(lead)),
                                 _ => (false, bytes.get(1).copied()),
                             };
                             if !ok {
-                                send(Event::Log("Unexpected reply: it doesn't start with the command's code.".into()));
+                                send(Event::Log(format!(
+                                    "Reply didn't echo {:#04X}; delivering it anyway (status read from byte 2).",
+                                    cmd.code()
+                                )));
                             }
                             send(Event::Reply { cmd, status, bytes });
                         }

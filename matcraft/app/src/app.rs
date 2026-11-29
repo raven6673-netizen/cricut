@@ -831,6 +831,10 @@ pub struct App {
     cut_queue: std::collections::VecDeque<(Operation, Vec<machine::DrawRecord>)>,
     /// When a pass finishes and more remain, the next pass's operation — drives the tool-swap prompt.
     awaiting_tool: Option<Operation>,
+    /// True once a cut has streamed through its final pass — lights up the Done button (item C).
+    cut_done_ready: bool,
+    /// True while a cut is actively streaming — Done is disabled until the pass ends.
+    cutting: bool,
     // projects, settings, engraving
     prefs: Prefs,
     project_type: ProjectType,
@@ -989,6 +993,8 @@ impl App {
             calibration: Vec::new(),
             cut_queue: std::collections::VecDeque::new(),
             awaiting_tool: None,
+            cut_done_ready: false,
+            cutting: false,
             last_status: None,
             prefs: std::fs::read_to_string(config_dir().join("prefs.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             project_type: ProjectType::Blank,
@@ -2391,6 +2397,11 @@ impl App {
                                 "Pass done. Change the tool to the {} for the {} pass, then press Continue.",
                                 tool.label(), next.label()
                             ));
+                        } else {
+                            // Final pass finished — light up the Done button (item C).
+                            self.cut_done_ready = true;
+                            self.cutting = false;
+                            self.log_machine("Cut complete — press Done to unload the mat.".into());
                         }
                     } else {
                         // The job stopped or the link dropped — don't keep cutting the rest blindly.
@@ -2399,6 +2410,7 @@ impl App {
                             self.cut_queue.clear();
                         }
                         self.awaiting_tool = None;
+                        self.cutting = false;
                     }
                 }
             }
@@ -2468,6 +2480,8 @@ impl App {
         self.machine.stop.store(true, Ordering::Relaxed);
         self.cut_queue.clear();
         self.awaiting_tool = None;
+        self.cut_done_ready = false;
+        self.cutting = false;
         self.send(Cmd::AbortCutting);
         self.log.push("Stop requested — aborting the cut.".into());
     }
@@ -2477,6 +2491,8 @@ impl App {
     fn done_cutting(&mut self) {
         let _ = self.machine.tx.send(Request::MatButton);
         self.log_machine("Done — unloading the mat and closing the cut screen.".into());
+        self.cut_done_ready = false;
+        self.cutting = false;
         self.screen = Screen::Design;
         self.status.clear();
     }
@@ -2572,6 +2588,8 @@ impl App {
         }
         self.cut_queue = groups.into();
         self.awaiting_tool = None;
+        self.cut_done_ready = false;
+        self.cutting = true;
         self.stream_next_pass();
     }
 
@@ -5307,7 +5325,6 @@ impl App {
                             } else {
                                 self.log.push("No mat to cut.".into());
                             }
-                            self.show_machine = true;
                         }
                         // Mat & cut controls on the cut screen (item C): load/unload, stop, done.
                         if self.connected.is_some() {
@@ -5333,13 +5350,29 @@ impl App {
                                     self.stop_cutting();
                                 }
                             });
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("Done").strong())
-                                        .corner_radius(CornerRadius::same(10))
-                                        .min_size(vec2(ui.available_width(), 32.0)),
+                            // Done is disabled only while a cut is actively streaming; it lights up
+                            // (accent) once the final pass completes (item C).
+                            let ready = self.cut_done_ready;
+                            let done = ui.add_enabled(
+                                !self.cutting,
+                                egui::Button::new(
+                                    RichText::new("Done")
+                                        .strong()
+                                        .color(if ready { Color32::WHITE } else { MUTED() }),
                                 )
-                                .on_hover_text("Unload the mat and leave the cut screen.")
+                                .fill(if ready { ACCENT } else { SUBTLE() })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(vec2(ui.available_width(), 32.0)),
+                            );
+                            if done
+                                .on_hover_text(if ready {
+                                    "Unload the mat and leave the cut screen."
+                                } else if self.cutting {
+                                    "Lights up when the cut finishes."
+                                } else {
+                                    "Unload the mat and leave the cut screen."
+                                })
                                 .clicked()
                             {
                                 self.done_cutting();
