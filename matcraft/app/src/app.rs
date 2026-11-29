@@ -2505,13 +2505,22 @@ impl App {
             Some(m) if m.force_grams > 0 && is_cut => m.force_grams,
             _ => self.settings.pressure_grams,
         };
-        let pressure = if is_cut && !self.calibration.is_empty() {
+        let mut pressure = if is_cut && !self.calibration.is_empty() {
             machine::grams_to_counts(&self.calibration, grams).unwrap_or(0)
         } else if is_cut && grams > 0 {
             machine::grams_to_counts(&machine::DRAG_CUT_CALIBRATION, grams).unwrap_or(self.settings.pressure)
         } else {
             self.settings.pressure
         };
+        // The tool setup — which includes the clamp-A home (F0 02) and SetMachineState for a pen —
+        // only runs when pressure != 0 (0 means "motion only, tool up"). A pen Draw needs downforce
+        // AND needs that setup to route to clamp A, so if no manual pressure is set, fall back to the
+        // pen pressure Design Space uses (captured 845 counts) instead of silently drawing tool-up on
+        // the wrong clamp.
+        if pressure == 0 && matches!(op, Operation::Draw) {
+            pressure = machine::PEN_DEFAULT_PRESSURE;
+            self.log.push(format!("Draw: no manual pressure set — using the default pen downforce ({pressure} counts)."));
+        }
         let passes = mat.as_ref().map(|m| m.passes.max(1)).unwrap_or(1);
         let records = if passes > 1 {
             records.iter().cloned().cycle().take(records.len() * passes as usize).collect()
@@ -2519,6 +2528,9 @@ impl App {
             records
         };
         let profile = machine::OpProfile::for_op(op);
+        if matches!(op, Operation::Draw) {
+            self.log.push("Draw pass — load the pen/marker in clamp A (the accessory clamp).".into());
+        }
         if !profile.verified {
             self.log.push(format!(
                 "Note: the {} tool state is derived from the decompile, not yet hardware-verified. Watch the first pass.",
@@ -5503,7 +5515,15 @@ impl App {
                             )
                             .clicked()
                         {
+                            // Interrupt an in-progress cut: the worker is blocked in the cut loop and
+                            // won't read a queued Send until the job ends, so raise the shared stop
+                            // flag (the loop checks it between commands and aborts the machine). Also
+                            // drop any remaining tool passes, and send a direct abort for the idle case.
+                            self.machine.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                            self.cut_queue.clear();
+                            self.awaiting_tool = None;
                             self.send(Cmd::AbortCutting);
+                            self.log.push("Stop requested — aborting the cut.".into());
                         }
                     });
                 });

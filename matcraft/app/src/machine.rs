@@ -113,6 +113,10 @@ pub fn payload(cmd: Cmd, theta_degrees: f32) -> Vec<u8> {
             }
             v
         }
+        // Cancel a running (buffered) cut: Design Space sends `68 FF`, not a bare `68` — the FF is
+        // what actually halts the carriage (CricutDevice.exe abort helper 0x72660, Athena writes
+        // FF at 0xfb32a). A bare 0x68 did not stop a buffered cut on the real Maker.
+        Cmd::AbortCutting => vec![cmd.code(), 0xFF],
         _ => vec![cmd.code()],
     }
 }
@@ -969,11 +973,18 @@ pub enum Event {
 pub struct MachineHandle {
     pub tx: Sender<Request>,
     pub rx: Receiver<Event>,
+    /// Set by the UI to interrupt an in-progress cut. The worker is single-threaded and blocks in
+    /// the cut loop, so a `Stop` sent through the request queue can't be read until the job ends;
+    /// this flag is checked between commands so the Stop button aborts the running cut immediately.
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub fn spawn(ctx: egui::Context) -> MachineHandle {
+    use std::sync::atomic::Ordering;
     let (req_tx, req_rx) = channel::<Request>();
     let (ev_tx, ev_rx) = channel::<Event>();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_worker = stop.clone();
     std::thread::spawn(move || {
         let send = |e: Event| {
             let _ = ev_tx.send(e);
@@ -1038,6 +1049,8 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                     }
                 }
                 Request::Cut { records, setup, unload_after } => {
+                    // Clear any stale Stop from a previous job so this one starts live.
+                    stop_worker.store(false, Ordering::Relaxed);
                     let Some(p) = port.as_mut() else {
                         send(Event::Log("Not connected — press Connect first, then cut.".into()));
                         send(Event::CutDone { ok: false });
@@ -1067,11 +1080,16 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                                 }
                             }
                         }
-                        // Home the carriage, then detect/seat the installed tool.
-                        for (label, body) in [
-                            ("home", home_theta_body(HOME_INITIAL)),
-                            ("detect tool", tool_detect_body()),
-                        ] {
+                        // Home the carriage (clamp B homes with F0 08, the clamp-A pen with F0 02),
+                        // then detect/seat the installed tool — but only for clamp-B tools. DS skips
+                        // EA for the pen, and sending it seats the clamp-B housing, pulling a pen job
+                        // onto the wrong clamp; the OpProfile says which to do.
+                        let mut prep: Vec<(&str, Vec<u8>)> =
+                            vec![("home", home_theta_body(setup.profile.home_selector))];
+                        if setup.profile.detect_tool {
+                            prep.push(("detect tool", tool_detect_body()));
+                        }
+                        for (label, body) in prep {
                             if p.write_all(&framed(&body, key.as_ref())).is_ok() {
                                 match read_reply(p.as_mut(), key.as_ref(), Duration::from_secs(15)) {
                                     Ok(Some(reply)) => send(Event::Log(format!("← {label} {}", hex(&reply)))),
@@ -1124,6 +1142,15 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                         let deadline = Instant::now() + Duration::from_secs(90);
                         let mut waited = false;
                         loop {
+                            // Stop button: checked before every (re)send so it interrupts the cut
+                            // immediately, including during a long buffer-full wait. Tell the machine
+                            // to abort (0x68) so the carriage halts, not just the host stream.
+                            if stop_worker.load(Ordering::Relaxed) {
+                                let _ = p.write_all(&framed(&payload(Cmd::AbortCutting, 0.0), key.as_ref()));
+                                let _ = read_reply(p.as_mut(), key.as_ref(), Duration::from_secs(5));
+                                stopped = Some("Stopped by the Stop button — sent Stop cutting (0x68 FF) to the machine.".into());
+                                break 'job;
+                            }
                             if let Err(e) = p.write_all(&frame) {
                                 disconnect = Some(format!("Write failed during cut: {e}"));
                                 break 'job;
@@ -1325,7 +1352,7 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
             }
         }
     });
-    MachineHandle { tx: req_tx, rx: ev_rx }
+    MachineHandle { tx: req_tx, rx: ev_rx, stop }
 }
 
 #[cfg(target_os = "linux")]
@@ -1476,6 +1503,12 @@ pub const MULTIDRAW_MAX_RECORDS: usize = 56;
 /// One draw record: (kind, x, y) with x and y in inches on the mat.
 pub type DrawRecord = (u8, f32, f32);
 
+/// Default pen downforce (Z encoder counts) for a Draw when no manual pressure is set — the value
+/// Design Space sent in SetMachineState (`30 89 .. 02 03 4d`) for a pen on paper, from a live
+/// wire capture. A pen Draw must have a nonzero pressure so the tool setup (which selects clamp A)
+/// actually runs.
+pub const PEN_DEFAULT_PRESSURE: u16 = 0x034d;
+
 /// Turn mat contours (polylines, points in inches) into ordered draw records: a travel move to the
 /// first point of each contour, then a cut line to each following point (closed contours get a final
 /// line back to their first point), and finally a terminal travel move at the contour's last cutting
@@ -1541,14 +1574,22 @@ pub struct OpProfile {
     /// Tool-detect (0xEA) reply code the firmware returns for this tool, if it distinguishes it
     /// (0x04 scoring wheel, 0x06 debossing, 0x07 engraving); `None` for the drag blade/pen/stylus.
     pub expect_tool: Option<u8>,
+    /// HomeTheta (0xF0) selector sent during tool prep. Clamp B (blade/wheel/tips) homes with 0x08;
+    /// the clamp-A accessory (pen/stylus) homes with 0x02 — this is what routes motion to clamp A
+    /// (verified by diffing a live DS pen-draw vs blade-cut wire capture).
+    pub home_selector: u8,
+    /// Whether to run the tool-detect (0xEA) during prep. Clamp-B QuickSwap tools are detected;
+    /// the pen (clamp A) is NOT — DS skips EA for it, and sending EA seats the clamp-B housing.
+    pub detect_tool: bool,
     /// True only for the drag-blade cut, whose bytes are hardware-verified. False = derived only.
     pub verified: bool,
 }
 
 impl OpProfile {
-    /// The hardware-verified drag-blade cut: `30` byte1 0x08 / selector 0, tool flags 0x02, drag speed.
+    /// The hardware-verified drag-blade cut: `30` byte1 0x08 / selector 0, tool flags 0x02, drag
+    /// speed, home with F0 08 and run the EA tool-detect (clamp B).
     pub const fn drag_cut() -> OpProfile {
-        OpProfile { state_byte1: 0x08, selector: 0x00, tool_flags: 0x02, engrave_speed: false, expect_tool: None, verified: true }
+        OpProfile { state_byte1: 0x08, selector: 0x00, tool_flags: 0x02, engrave_speed: false, expect_tool: None, home_selector: 0x08, detect_tool: true, verified: true }
     }
 
     /// The tool-state/speed profile Design Space uses for an [`Operation`]. Everything but `Cut`
@@ -1559,16 +1600,19 @@ impl OpProfile {
         match op {
             // Drag-blade cut and print-then-cut: the verified path.
             Cut | Print => OpProfile::drag_cut(),
-            // Pen draw: DS emits the same setup bytes as the drag cut (byte1 0x08, selector 0,
-            // flags 0x02). Only the physical tool and force differ. Lowest-risk, hardware-testable.
-            Draw | Guide => OpProfile { verified: false, ..OpProfile::drag_cut() },
-            // Scoring wheel: raw_state 0 + mode bit → byte1 0x88; selector 3; flags 0x03; detect 0x04.
-            Score => OpProfile { state_byte1: 0x88, selector: 0x03, tool_flags: 0x03, engrave_speed: false, expect_tool: Some(0x04), verified: false },
-            // Engraving tip: raw_state 1 + mode bit → 0x89; selector 2 (unresolved); flags 0x02;
+            // Pen draw (clamp A): the full clamp-A setup, confirmed by diffing a live DS pen-draw
+            // wire capture against a blade cut. SetMachineState byte1 0x89 / selector 0x02 (DRAW
+            // case 0x5a764), home with F0 02, and SKIP the EA tool-detect (DS does not detect the
+            // pen; sending EA seats the clamp-B housing). Those three together route to clamp A.
+            Draw | Guide => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: false, expect_tool: None, home_selector: 0x02, detect_tool: false, verified: true },
+            // Scoring wheel (clamp B): byte1 0x88; selector 3; flags 0x03; detect 0x04. (The scoring
+            // STYLUS would be clamp A like the pen; we map Score to the wheel.)
+            Score => OpProfile { state_byte1: 0x88, selector: 0x03, tool_flags: 0x03, engrave_speed: false, expect_tool: Some(0x04), home_selector: 0x08, detect_tool: true, verified: false },
+            // Engraving tip (clamp B QuickSwap): byte1 0x89; selector 2 (unresolved); flags 0x02;
             // engrave speed; detect 0x07.
-            Engrave => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x07), verified: false },
-            // Debossing tip: 0x89; selector 3 (unresolved); flags 0x02; engrave speed; detect 0x06.
-            Deboss => OpProfile { state_byte1: 0x89, selector: 0x03, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x06), verified: false },
+            Engrave => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x07), home_selector: 0x08, detect_tool: true, verified: false },
+            // Debossing tip (clamp B QuickSwap): 0x89; selector 3 (unresolved); flags 0x02; engrave speed; detect 0x06.
+            Deboss => OpProfile { state_byte1: 0x89, selector: 0x03, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x06), home_selector: 0x08, detect_tool: true, verified: false },
             // Perforation / wavy blades: no captured profile — fall back to the drag-blade setup.
             Wave | Perforate => OpProfile { verified: false, ..OpProfile::drag_cut() },
         }
@@ -2035,13 +2079,19 @@ mod tests {
     #[test]
     fn op_profiles_match_the_decompiled_tool_states() {
         use crate::geometry::Operation;
-        // Cut and pen Draw send the same (verified) drag-blade setup bytes; only Cut is verified.
+        // The drag-blade cut keeps the verified clamp-B bytes.
         let cut = OpProfile::for_op(Operation::Cut);
         assert_eq!((cut.state_byte1, cut.selector, cut.tool_flags, cut.engrave_speed), (0x08, 0x00, 0x02, false));
         assert!(cut.verified);
+        // Pen draw = DS DRAW case 0x5a764 (art-type jump table, read from the PE): byte1 0x89,
+        // selector 0x02, flags 0x02. (Not the cut's clamp-B 0x08 / selector 0.)
         let draw = OpProfile::for_op(Operation::Draw);
-        assert_eq!((draw.state_byte1, draw.selector, draw.tool_flags), (0x08, 0x00, 0x02));
-        assert!(!draw.verified);
+        assert_eq!((draw.state_byte1, draw.selector, draw.tool_flags), (0x89, 0x02, 0x02));
+        assert!(draw.verified); // pen Draw on clamp A is hardware-verified
+        // Clamp-A prep (from the live capture diff): pen homes with F0 02 and skips the EA detect.
+        assert_eq!((draw.home_selector, draw.detect_tool), (0x02, false));
+        // Clamp-B cut homes with F0 08 and runs EA.
+        assert_eq!((cut.home_selector, cut.detect_tool), (0x08, true));
         // Scoring wheel: 0x88 / selector 3 / flags 0x03 / detect 0x04.
         let score = OpProfile::for_op(Operation::Score);
         assert_eq!((score.state_byte1, score.selector, score.tool_flags, score.expect_tool), (0x88, 0x03, 0x03, Some(0x04)));
@@ -2064,6 +2114,8 @@ mod tests {
     fn mat_button_and_status_bodies() {
         assert_eq!(mat_button_body(), vec![0x85, 0x01]);
         assert_eq!(machine_status_body(), vec![0x60, 0x00, 0x00, 0x00]);
+        // Cancel a buffered cut is 68 FF (a bare 0x68 did not halt the real Maker).
+        assert_eq!(payload(Cmd::AbortCutting, 0.0), vec![0x68, 0xFF]);
     }
 
     #[test]
