@@ -171,6 +171,38 @@ fn op_color(op: Operation) -> Color32 {
     }
 }
 
+/// A short label for an operation chip (the full `Print then cut` is too wide for a chip).
+fn op_short_label(op: Operation) -> &'static str {
+    match op {
+        Operation::Print => "Print",
+        other => other.label(),
+    }
+}
+
+/// A hover tooltip for an operation naming the tool/accessory and clamp it uses (item B). `cut_tool`
+/// is the blade the current material cuts with; `engraving_tool` is whether the machine takes the
+/// separate Engraving Tool. Tool names come from [`materials::tool_for_op`] / [`materials::Tool`]
+/// and the clamp from the hardware-verified P2 findings (pen/stylus = clamp A accessory; blade,
+/// wheel, tips = clamp B QuickSwap).
+fn op_tool_hint(op: Operation, cut_tool: materials::Tool, engraving_tool: bool) -> String {
+    if op == Operation::Guide {
+        return "Guide\nDrawn on the canvas only — never sent to the machine.".to_string();
+    }
+    let tool = materials::tool_for_op(op, cut_tool, engraving_tool);
+    let note = match op {
+        Operation::Cut => "Cuts the outline with the blade in clamp B.",
+        Operation::Print => "Prints the filled design, then cuts its outline with the blade in clamp B.",
+        Operation::Draw => "Draws the outline with a pen in clamp A (accessory).",
+        Operation::Score => "Creases fold lines with the scoring tool in clamp B.",
+        Operation::Engrave => "Engraves the design with the tip/tool in clamp B.",
+        Operation::Deboss => "Presses the design in with the debossing tip in clamp B.",
+        Operation::Wave => "Cuts a wavy edge with the wavy blade (QuickSwap) in clamp B.",
+        Operation::Perforate => "Makes a tear line with the perforation blade (QuickSwap) in clamp B.",
+        Operation::Guide => "",
+    };
+    format!("{} → {}\n{}", op.label(), tool.label(), note)
+}
+
 fn shadow(blur: u8, alpha: u8) -> Shadow {
     Shadow { offset: [0, 2], blur, spread: 0, color: Color32::from_black_alpha(alpha) }
 }
@@ -799,6 +831,10 @@ pub struct App {
     cut_queue: std::collections::VecDeque<(Operation, Vec<machine::DrawRecord>)>,
     /// When a pass finishes and more remain, the next pass's operation — drives the tool-swap prompt.
     awaiting_tool: Option<Operation>,
+    /// True once a cut has streamed through its final pass — lights up the Done button (item C).
+    cut_done_ready: bool,
+    /// True while a cut is actively streaming — Done is disabled until the pass ends.
+    cutting: bool,
     // projects, settings, engraving
     prefs: Prefs,
     project_type: ProjectType,
@@ -815,6 +851,9 @@ pub struct App {
     my_stuff: Option<Vec<SavedProject>>,
     home_search: String,
     autoconnect_tried: bool,
+    /// A background connect is in flight (item A1): suppresses duplicate auto-connect attempts until
+    /// the worker reports Connected or Disconnected.
+    connecting: bool,
 }
 
 /// Set the look for the current theme (light or dark). Called at start and when the theme changes.
@@ -954,6 +993,8 @@ impl App {
             calibration: Vec::new(),
             cut_queue: std::collections::VecDeque::new(),
             awaiting_tool: None,
+            cut_done_ready: false,
+            cutting: false,
             last_status: None,
             prefs: std::fs::read_to_string(config_dir().join("prefs.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             project_type: ProjectType::Blank,
@@ -970,12 +1011,17 @@ impl App {
             my_stuff: None,
             home_search: String::new(),
             autoconnect_tried: false,
+            connecting: false,
         };
-        app.add_sample();
-        app.selection = vec![1];
-        // the original opens on its home page; the canvas options of the command line start on the canvas
+        // The original opens on its home page; the canvas options of the command line start on the
+        // canvas. A normal launch now starts with a BLANK canvas (item A2) — no sample content — so
+        // the home page's "Continue designing" only shows a real project. The sample is kept for the
+        // command-line canvas/screenshot flags, which rely on having something on the mat.
         let canvas_flags = ["--select", "--edit", "--drawer", "--upload", "--canvas", "--compare", "--make", "--engrave-sample", "--machine"];
-        if !std::env::args().any(|a| canvas_flags.contains(&a.as_str())) {
+        if std::env::args().any(|a| canvas_flags.contains(&a.as_str())) {
+            app.add_sample();
+            app.selection = vec![1];
+        } else {
             app.screen = Screen::Home;
         }
         app
@@ -1101,6 +1147,13 @@ impl App {
         }
     }
 
+    /// Connect the pretend (demo) machine without touching saved settings — used by `--demo` to show
+    /// connected-only UI (e.g. the cut screen's Load/Stop/Done buttons) in screenshots and demos.
+    pub fn connect_demo(&mut self) {
+        self.connecting = true;
+        let _ = self.machine.tx.send(Request::Connect { link: Link::Demo, key: None, kwrap: None });
+    }
+
     /// Select one layer by its place in the list (used by `--select N`, for checking the bars).
     pub fn select_index(&mut self, i: usize) {
         if i < self.items.len() {
@@ -1149,10 +1202,26 @@ impl App {
         self.open_new_project(Some(projects::ProjectType::Engrave));
     }
 
+    /// Choose which home-screen iteration to show (used by `--home-variant N`, for the screenshots
+    /// that let the user compare the four home designs).
+    pub fn set_home_variant(&mut self, n: u8) {
+        self.prefs.home_variant = n.clamp(1, 4);
+        self.screen = Screen::Home;
+    }
+
     /// Start on the prepare-mats screen (used by `--make`).
     pub fn open_make(&mut self) {
         self.screen = Screen::Make;
         self.mat_index = 0;
+    }
+
+    /// Force the cut-progress overlay on the Make screen for screenshots (`--cut-progress` /
+    /// `--cut-finished`): `done=false` shows the "Cutting…" state, `done=true` the "Cut complete".
+    pub fn preview_cut_overlay(&mut self, done: bool) {
+        self.screen = Screen::Make;
+        self.mat_index = 0;
+        self.cutting = !done;
+        self.cut_done_ready = done;
     }
 
     fn add_sample(&mut self) {
@@ -1223,8 +1292,12 @@ impl App {
         self.redo.clear();
     }
 
+    /// The colour a newly added shape or text starts at. New designs are single-colour black (item
+    /// A3): the machine cuts the same whatever the on-screen colour, and black keeps a fresh design
+    /// to one layer colour unless the person picks a colour themselves. Loaded images keep their own
+    /// colours (they never go through here), and the shapes-drawer thumbnails stay multi-coloured.
     fn next_color(&self) -> Color32 {
-        PALETTE[self.items.len() % PALETTE.len()]
+        Color32::BLACK
     }
 
     fn push_and_select(&mut self, it: Item) {
@@ -2317,6 +2390,7 @@ impl App {
                 Event::Connected(n) => {
                     self.log_machine(format!("Connected to {n}."));
                     self.connected = Some(n);
+                    self.connecting = false;
                     // Read the machine's pressure calibration so grams map to stable counts.
                     let _ = self.machine.tx.send(Request::ReadCalibration);
                 }
@@ -2326,6 +2400,7 @@ impl App {
                 Event::Disconnected(why) => {
                     self.log_machine(why);
                     self.connected = None;
+                    self.connecting = false;
                 }
                 Event::Reply { cmd, status, .. } => self.last_status = Some((cmd, status)),
                 Event::CutDone { ok } => {
@@ -2338,6 +2413,11 @@ impl App {
                                 "Pass done. Change the tool to the {} for the {} pass, then press Continue.",
                                 tool.label(), next.label()
                             ));
+                        } else {
+                            // Final pass finished — light up the Done button (item C).
+                            self.cut_done_ready = true;
+                            self.cutting = false;
+                            self.log_machine("Cut complete — press Done to unload the mat.".into());
                         }
                     } else {
                         // The job stopped or the link dropped — don't keep cutting the rest blindly.
@@ -2346,6 +2426,7 @@ impl App {
                             self.cut_queue.clear();
                         }
                         self.awaiting_tool = None;
+                        self.cutting = false;
                     }
                 }
             }
@@ -2374,11 +2455,163 @@ impl App {
             self.log.push("The device wrapping key should be 64 hex characters; connecting without an encrypted session.".into());
         }
         self.save_settings();
+        self.connecting = true;
+        let _ = self.machine.tx.send(Request::Connect { link, key: None, kwrap });
+    }
+
+    /// Start a machine connection in the background when the person enters the canvas (item A1),
+    /// using the locally-derived device wrapping key — no manual Connect click. Non-blocking: if
+    /// there is no machine, the port is busy, or Design Space holds it, the worker surfaces the
+    /// error in the header's connection status and the machine log; the canvas never waits on it.
+    fn auto_connect(&mut self) {
+        if self.connected.is_some() || self.connecting || self.settings.link == LinkKind::Demo {
+            return;
+        }
+        // Prefer a key the person already saved; otherwise derive it from the local Design Space
+        // profile, the same path as Settings → Encryption → "Import from Design Space profile".
+        let kwrap = machine::parse_key(&self.settings.key_hex).or_else(|| {
+            let serial = machine::find_usb_machines().into_iter().find_map(|m| (!m.serial.is_empty()).then_some(m.serial));
+            kwrap::derive_kwrap_from_local(serial.as_deref().map(str::as_bytes)).ok()
+        });
+        let link = match self.settings.link {
+            LinkKind::Bluetooth => Link::Rfcomm { mac: self.settings.mac.clone(), channel: self.settings.channel },
+            LinkKind::Usb => Link::Usb { port: self.settings.usb_port.clone() },
+            LinkKind::Device => Link::Device { path: self.settings.device_path.clone() },
+            LinkKind::Demo => return,
+        };
+        self.log_machine("Connecting to the machine in the background…".into());
+        self.connecting = true;
         let _ = self.machine.tx.send(Request::Connect { link, key: None, kwrap });
     }
 
     fn send(&mut self, cmd: Cmd) {
         let _ = self.machine.tx.send(Request::Send { cmd, theta: self.theta });
+    }
+
+    /// Stop an in-progress cut (item C / Machine tab). The worker is blocked in the cut loop and
+    /// won't read a queued Send until the job ends, so raise the shared stop flag (the loop checks
+    /// it between commands and aborts the machine with 0x68 FF), drop any remaining tool passes, and
+    /// also send a direct abort for the idle case.
+    fn stop_cutting(&mut self) {
+        self.machine.stop.store(true, Ordering::Relaxed);
+        self.cut_queue.clear();
+        self.awaiting_tool = None;
+        self.cut_done_ready = false;
+        self.cutting = false;
+        self.send(Cmd::AbortCutting);
+        self.log.push("Stop requested — aborting the cut.".into());
+    }
+
+    /// Finish the cut flow (item C "Done"): auto-unload the mat (0x85 01, same as the machine's
+    /// Load/Unload button) and leave the cut screen for the canvas.
+    fn done_cutting(&mut self) {
+        let _ = self.machine.tx.send(Request::MatButton);
+        self.log_machine("Done — unloading the mat and closing the cut screen.".into());
+        self.cut_done_ready = false;
+        self.cutting = false;
+        self.screen = Screen::Design;
+        self.status.clear();
+    }
+
+    /// Full-screen cut-progress overlay, modelled on Design Space's progress window: a dimmed scrim
+    /// with a centered card that shows a spinner + "Cutting…" while the design streams to the
+    /// machine, then flips in place to "Cut complete" with a prominent Done button once the final
+    /// pass is acknowledged. The scrim swallows clicks so the canvas can't be edited mid-cut.
+    ///
+    /// Timing note: "Cut complete" currently fires when the machine has acknowledged every command
+    /// into its buffer (end of streaming). The blade may finish its last buffered moves a moment
+    /// later; a true motion-complete poll (0x60 GetMachineStatus until matInMotion == 0) is the
+    /// hardware-verified follow-up.
+    fn cut_overlay(&mut self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        // Dimmed scrim that also absorbs input to the UI behind it.
+        egui::Area::new(egui::Id::new("cut_overlay_scrim"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.allocate_response(screen.size(), egui::Sense::click_and_drag());
+                ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(190));
+            });
+
+        let done = self.cut_done_ready;
+        let mut finish = false;
+        let mut stop = false;
+        egui::Area::new(egui::Id::new("cut_overlay_card"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(SURFACE())
+                    .stroke(Stroke::new(1.0, BORDER()))
+                    .corner_radius(16)
+                    .inner_margin(28)
+                    .shadow(shadow(18, 24))
+                    .show(ui, |ui| {
+                        ui.set_width(300.0);
+                        ui.vertical_centered(|ui| {
+                            if done {
+                                // Paint the check: the app font has no ✓ glyph, so draw a green disc
+                                // with a white tick instead of rendering tofu.
+                                let (rect, _) = ui.allocate_exact_size(vec2(60.0, 60.0), egui::Sense::hover());
+                                let c = rect.center();
+                                let p = ui.painter();
+                                p.circle_filled(c, 28.0, ACCENT);
+                                p.line_segment([c + vec2(-11.0, 1.0), c + vec2(-3.0, 9.0)], Stroke::new(3.5, Color32::WHITE));
+                                p.line_segment([c + vec2(-3.0, 9.0), c + vec2(12.0, -10.0)], Stroke::new(3.5, Color32::WHITE));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Cut complete").size(20.0).strong().color(INK()));
+                                ui.add_space(3.0);
+                                ui.label(RichText::new("Your design has finished cutting.").size(13.0).color(MUTED()));
+                                ui.add_space(18.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Done").color(Color32::WHITE).strong().size(15.0))
+                                            .fill(ACCENT)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(12))
+                                            .min_size(vec2(224.0, 42.0)),
+                                    )
+                                    .on_hover_text("Unload the mat and return to the canvas.")
+                                    .clicked()
+                                {
+                                    finish = true;
+                                }
+                            } else {
+                                ui.add(egui::Spinner::new().size(40.0).color(ACCENT));
+                                ui.add_space(12.0);
+                                ui.label(RichText::new("Cutting…").size(20.0).strong().color(INK()));
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new("Sending your design to the machine. Keep it powered and don't move the mat.")
+                                        .size(13.0)
+                                        .color(MUTED()),
+                                );
+                                ui.add_space(18.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Stop cutting").color(Color32::WHITE).strong())
+                                            .fill(DANGER)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(10))
+                                            .min_size(vec2(224.0, 34.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    stop = true;
+                                }
+                            }
+                        });
+                    });
+            });
+        if finish {
+            self.done_cutting();
+        }
+        if stop {
+            self.stop_cutting();
+        }
+        if !done {
+            ctx.request_repaint(); // keep the spinner animating while streaming
+        }
     }
 
     /// Add an item's contours (already offset into mat coordinates) to the per-operation group list,
@@ -2472,6 +2705,8 @@ impl App {
         }
         self.cut_queue = groups.into();
         self.awaiting_tool = None;
+        self.cut_done_ready = false;
+        self.cutting = true;
         self.stream_next_pass();
     }
 
@@ -2997,6 +3232,9 @@ impl eframe::App for App {
             Screen::Home => self.home_screen(ui),
             Screen::MyStuff => self.my_stuff_screen(ui),
         }
+        if self.screen == Screen::Make && (self.cutting || self.cut_done_ready) {
+            self.cut_overlay(&ctx);
+        }
         self.new_project_window(&ctx);
         self.settings_window(&ctx);
         if self.show_machine {
@@ -3109,9 +3347,10 @@ impl App {
                         if header_button(ui, "Settings").clicked() {
                             self.show_settings = !self.show_settings;
                         }
-                        let (dot, txt) = match &self.connected {
-                            Some(n) => (Color32::from_rgb(0x34, 0xd3, 0x99), n.to_string()),
-                            None => (Color32::from_rgb(0xf0, 0x6b, 0x6b), "Machine not connected".to_string()),
+                        let (dot, txt) = match (&self.connected, self.connecting) {
+                            (Some(n), _) => (Color32::from_rgb(0x34, 0xd3, 0x99), n.to_string()),
+                            (None, true) => (Color32::from_rgb(0xf0, 0xb4, 0x29), "Connecting…".to_string()),
+                            (None, false) => (Color32::from_rgb(0xf0, 0x6b, 0x6b), "Machine not connected".to_string()),
                         };
                         let resp = header_button(ui, &format!("     {txt}"));
                         ui.painter().circle_filled(resp.rect.left_center() + vec2(15.0, 0.0), 4.5, dot);
@@ -3890,6 +4129,56 @@ impl App {
             });
     }
 
+    /// A dedicated, clearly grouped Operations section (item B): every operation in one card, each
+    /// chip coloured by its operation and carrying a hover tooltip that names the tool/accessory and
+    /// clamp it uses. Clicking a chip sets the operation for the whole selection; with nothing
+    /// selected it reads as a legend (hover to learn each tool).
+    fn operations_section(&mut self, ui: &mut Ui) {
+        let has = !self.selection.is_empty();
+        let cur = self.selection.first().map(|&i| self.items[i].op);
+        let cut_tool = self.material_tool();
+        let engraving_tool = self.prefs.model.engraving_tool();
+        egui::Frame::NONE.fill(SUBTLE()).corner_radius(10).inner_margin(Margin::symmetric(10, 9)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Operation").size(13.0).strong().color(INK()));
+            ui.label(
+                RichText::new(if has { "what the machine does with this layer" } else { "select a layer to set its operation" })
+                    .size(10.0)
+                    .color(MUTED()),
+            );
+            ui.add_space(5.0);
+            let mut set: Option<Operation> = None;
+            let w = (ui.available_width() - 5.0) / 2.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                for op in Operation::ALL {
+                    let c = op_color(op);
+                    let active = cur == Some(op);
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+                    let hovered = resp.hovered();
+                    let fill = if active { c.gamma_multiply(0.22) } else if hovered { c.gamma_multiply(0.12) } else { SURFACE() };
+                    ui.painter().rect_filled(r, 8.0, fill);
+                    ui.painter().rect_stroke(r, 8.0, Stroke::new(if active { 1.6 } else { 1.0 }, if active || hovered { c } else { BORDER() }), StrokeKind::Inside);
+                    ui.painter().circle_filled(r.left_center() + vec2(12.0, 0.0), 4.5, c);
+                    ui.painter().text(r.left_center() + vec2(22.0, 0.0), Align2::LEFT_CENTER, op_short_label(op), FontId::proportional(11.5), if active { INK() } else { INK() });
+                    let resp = resp.on_hover_text(op_tool_hint(op, cut_tool, engraving_tool));
+                    if has && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        set = Some(op);
+                    }
+                }
+            });
+            if let Some(op) = set {
+                if cur != Some(op) {
+                    self.snapshot();
+                    for &i in &self.selection {
+                        self.items[i].op = op;
+                    }
+                }
+            }
+        });
+        ui.add_space(8.0);
+    }
+
     fn layers_panel(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
         egui::Panel::right("layers")
             .exact_size(280.0)
@@ -3910,7 +4199,8 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+                self.operations_section(ui);
                 let footer_h = 118.0;
                 egui::ScrollArea::vertical().max_height((ui.available_height() - footer_h).max(80.0)).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 5.0;
@@ -5155,7 +5445,58 @@ impl App {
                             } else {
                                 self.log.push("No mat to cut.".into());
                             }
-                            self.show_machine = true;
+                        }
+                        // Mat & cut controls on the cut screen (item C): load/unload, stop, done.
+                        if self.connected.is_some() {
+                            ui.add_space(2.0);
+                            ui.horizontal(|ui| {
+                                if secondary_button(ui, "Load / Unload mat")
+                                    .on_hover_text("Feeds a mat in, or ejects the one loaded (0x85 01 — same as the machine's Load button).")
+                                    .clicked()
+                                {
+                                    let _ = self.machine.tx.send(Request::MatButton);
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Stop cutting").color(Color32::WHITE).strong())
+                                            .fill(DANGER)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(10))
+                                            .min_size(vec2(0.0, 30.0)),
+                                    )
+                                    .on_hover_text("Halt the machine right away (0x68 FF) and cancel the rest of the job.")
+                                    .clicked()
+                                {
+                                    self.stop_cutting();
+                                }
+                            });
+                            // Done is disabled only while a cut is actively streaming; it lights up
+                            // (accent) once the final pass completes (item C).
+                            let ready = self.cut_done_ready;
+                            let done = ui.add_enabled(
+                                !self.cutting,
+                                egui::Button::new(
+                                    RichText::new("Done")
+                                        .strong()
+                                        .color(if ready { Color32::WHITE } else { MUTED() }),
+                                )
+                                .fill(if ready { ACCENT } else { SUBTLE() })
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(10))
+                                .min_size(vec2(ui.available_width(), 32.0)),
+                            );
+                            if done
+                                .on_hover_text(if ready {
+                                    "Unload the mat and leave the cut screen."
+                                } else if self.cutting {
+                                    "Lights up when the cut finishes."
+                                } else {
+                                    "Unload the mat and leave the cut screen."
+                                })
+                                .clicked()
+                            {
+                                self.done_cutting();
+                            }
                         }
                         if self.connected.is_none() && secondary_button(ui, "Connect machine").clicked() {
                             self.show_machine = true;
@@ -5509,7 +5850,7 @@ impl App {
                 ui.label(RichText::new("Commands").size(13.0).strong().color(INK()));
                 ui.add_enabled_ui(self.connected.is_some(), |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        for cmd in [Cmd::SendZeros, Cmd::GetInterfaceState, Cmd::ReadErrorSeverity, Cmd::ClearError, Cmd::HomeTheta, Cmd::ScanForEdge, Cmd::GetPersistentValueCount, Cmd::NewAes] {
+                        for cmd in [Cmd::SendZeros, Cmd::GetInterfaceState, Cmd::ReadErrorSeverity, Cmd::ClearError, Cmd::HomeTheta, Cmd::GetPersistentValueCount, Cmd::NewAes] {
                             if secondary_button(ui, cmd.label()).clicked() {
                                 self.send(cmd);
                             }
@@ -5530,15 +5871,7 @@ impl App {
                             )
                             .clicked()
                         {
-                            // Interrupt an in-progress cut: the worker is blocked in the cut loop and
-                            // won't read a queued Send until the job ends, so raise the shared stop
-                            // flag (the loop checks it between commands and aborts the machine). Also
-                            // drop any remaining tool passes, and send a direct abort for the idle case.
-                            self.machine.stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                            self.cut_queue.clear();
-                            self.awaiting_tool = None;
-                            self.send(Cmd::AbortCutting);
-                            self.log.push("Stop requested — aborting the cut.".into());
+                            self.stop_cutting();
                         }
                     });
                 });

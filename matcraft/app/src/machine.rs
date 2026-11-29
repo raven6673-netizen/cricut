@@ -117,6 +117,24 @@ pub fn payload(cmd: Cmd, theta_degrees: f32) -> Vec<u8> {
         // what actually halts the carriage (CricutDevice.exe abort helper 0x72660, Athena writes
         // FF at 0xfb32a). A bare 0x68 did not stop a buffered cut on the real Maker.
         Cmd::AbortCutting => vec![cmd.code(), 0xFF],
+        // Standalone "home the blade turn" (theta home) from the Machine tab. The decompiled 0xF0
+        // serializer (CricutDevice.exe writer 0xfb170, selector switch 0xfb1c7) appends exactly one
+        // selector byte; the untouched Athena constructor is mode 1 → selector 0x20, so DS's plain
+        // standalone home is `F0 20`. A bare 0xF0 (our old code) looks like a zero-length frame the
+        // firmware ignores — that was the "Home the blade turn doesn't work" bug.
+        Cmd::HomeTheta => vec![cmd.code(), HOME_STANDALONE],
+        // Standalone "find mat edge". The 0xE2 serializer (CricutDevice.exe 0xfaf20) takes two
+        // big-endian f32 operands plus a mode byte — 10 payload bytes. The untouched constructor
+        // (0xfa980) emits all-zero operands: `E2 00*8 00`. A bare 0xE2 (our old code) was missing
+        // nine bytes. DERIVED: the non-zero scan operands DS supplies per caller are unresolved, so
+        // we send the constructor default; hardware-unverified.
+        Cmd::ScanForEdge => {
+            let mut v = vec![cmd.code()];
+            v.extend_from_slice(&0.0f32.to_be_bytes());
+            v.extend_from_slice(&0.0f32.to_be_bytes());
+            v.push(0x00);
+            v
+        }
         _ => vec![cmd.code()],
     }
 }
@@ -1312,6 +1330,27 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                         send(Event::Log("Not connected — press Connect first.".into()));
                         continue;
                     };
+                    // Wake / flush is special: Design Space writes a burst of raw zero bytes with no
+                    // length prefix and no AES (see WAKE_FLUSH_LEN). Framing it (our old behaviour)
+                    // meant the firmware never saw the flush, so the command did nothing.
+                    if cmd == Cmd::SendZeros {
+                        let zeros = vec![0u8; WAKE_FLUSH_LEN];
+                        send(Event::Log(format!("→ {} : {} zero byte(s), raw (no frame/AES)", cmd.label(), WAKE_FLUSH_LEN)));
+                        if let Err(e) = p.write_all(&zeros) {
+                            port = None;
+                            send(Event::Disconnected(format!("Write failed: {e}")));
+                            continue;
+                        }
+                        // A flush draws no reply; drain briefly so we don't block for 15 s.
+                        match read_reply(p.as_mut(), key.as_ref(), Duration::from_millis(400)) {
+                            Ok(Some(bytes)) => {
+                                send(Event::Log(format!("← {}", hex(&bytes))));
+                                send(Event::Reply { cmd, status: bytes.get(1).copied(), bytes });
+                            }
+                            _ => send(Event::Log("Wake/flush sent (no reply expected).".into())),
+                        }
+                        continue;
+                    }
                     let body = payload(cmd, theta);
                     let frame = match &key {
                         // The original encrypts the *complete inner frame* (2-byte length + body),
@@ -1335,10 +1374,18 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                             let (ok, status) = match (bytes.first().copied(), bytes.get(1).copied()) {
                                 (Some(c), s) if c == cmd.code() => (true, s),
                                 (Some(0x00), Some(c)) if c == cmd.code() => (true, bytes.get(2).copied()),
+                                // Newer models order some replies `<status> <code> …` with a nonzero
+                                // lead byte (e.g. Home theta). Design Space's receive path swaps the
+                                // first two decrypted bytes in exactly this case, so accept it too —
+                                // the displaced lead byte is the status.
+                                (Some(lead), Some(c)) if lead != 0 && c == cmd.code() => (true, Some(lead)),
                                 _ => (false, bytes.get(1).copied()),
                             };
                             if !ok {
-                                send(Event::Log("Unexpected reply: it doesn't start with the command's code.".into()));
+                                send(Event::Log(format!(
+                                    "Reply didn't echo {:#04X}; delivering it anyway (status read from byte 2).",
+                                    cmd.code()
+                                )));
                             }
                             send(Event::Reply { cmd, status, bytes });
                         }
@@ -1722,6 +1769,14 @@ pub const HOME_THETA: u8 = 0xF0;
 pub const TOOL_DETECT: u8 = 0xEA;
 /// Home selector for an initial drag-knife selection: `F0 08`.
 pub const HOME_INITIAL: u8 = 0x08;
+/// Selector the standalone Machine-tab "Home the blade turn" sends: `F0 20` (the untouched Athena
+/// 0xF0 constructor, mode 1). See the `Cmd::HomeTheta` arm of [`payload`].
+pub const HOME_STANDALONE: u8 = 0x20;
+/// Length of the raw zero burst for the Wake/flush command. Design Space's Maker/Athena wake and
+/// recovery paths send 64 raw `00` bytes with no length prefix and no AES (CricutDevice.exe
+/// 0x8d838 and 0x7776e/0x7779a push 0x40 into the Send-Zeros count setter 0x8ec4e). The old code
+/// sent a framed single 0xFF, which the firmware never treats as the flush.
+pub const WAKE_FLUSH_LEN: usize = 64;
 
 /// Simulate the machine's Load/Unload button (CricutDevice.exe 0xe09e0, `riMATCUTSimulateLoadButton
 /// Pressed`): `85 01`. The firmware feeds the mat IN when none is loaded and ejects it when one is,
@@ -2123,6 +2178,10 @@ mod tests {
         assert_eq!(position_query_body(), vec![0xB9]);
         assert_eq!(home_theta_body(HOME_INITIAL), vec![0xF0, 0x08]);
         assert_eq!(tool_detect_body(), vec![0xEA]);
+        // Standalone Machine-tab commands carry their parameter bytes, not a bare opcode.
+        assert_eq!(payload(Cmd::HomeTheta, 0.0), vec![0xF0, 0x20]);
+        assert_eq!(payload(Cmd::ScanForEdge, 0.0), vec![0xE2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(WAKE_FLUSH_LEN, 64);
         // B9 reply: opcode, X f32 BE, Y f32 BE
         let mut reply = vec![0xB9];
         reply.extend_from_slice(&1.5f32.to_be_bytes());

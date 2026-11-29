@@ -238,6 +238,18 @@ fn main() -> eframe::Result<()> {
             if std::env::args().any(|a| a == "--machine") {
                 inner.open_machine_panel();
             }
+            if std::env::args().any(|a| a == "--demo") {
+                inner.connect_demo();
+            }
+            if let Some(n) = argv.iter().position(|a| a == "--home-variant").and_then(|i| argv.get(i + 1)).and_then(|s| s.parse().ok()) {
+                inner.set_home_variant(n);
+            }
+            if std::env::args().any(|a| a == "--cut-progress") {
+                inner.preview_cut_overlay(false);
+            }
+            if std::env::args().any(|a| a == "--cut-finished") {
+                inner.preview_cut_overlay(true);
+            }
             Ok(match shot {
                 Some(path) => Box::new(Shot {
                     inner,
