@@ -241,6 +241,12 @@ fn main() -> eframe::Result<()> {
             if std::env::args().any(|a| a == "--demo") {
                 inner.connect_demo();
             }
+            if std::env::args().any(|a| a == "--cut-progress") {
+                inner.preview_cut_overlay(false);
+            }
+            if std::env::args().any(|a| a == "--cut-finished") {
+                inner.preview_cut_overlay(true);
+            }
             Ok(match shot {
                 Some(path) => Box::new(Shot {
                     inner,

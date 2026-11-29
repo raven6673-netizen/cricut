@@ -1208,6 +1208,15 @@ impl App {
         self.mat_index = 0;
     }
 
+    /// Force the cut-progress overlay on the Make screen for screenshots (`--cut-progress` /
+    /// `--cut-finished`): `done=false` shows the "Cutting…" state, `done=true` the "Cut complete".
+    pub fn preview_cut_overlay(&mut self, done: bool) {
+        self.screen = Screen::Make;
+        self.mat_index = 0;
+        self.cutting = !done;
+        self.cut_done_ready = done;
+    }
+
     fn add_sample(&mut self) {
         let heart = Item::new("Heart", ShapeKind::Heart.unit_contours(), pos2(1.0, 1.0), vec2(3.0, 2.7), PALETTE[0]);
         let mut star = Item::new("Star", ShapeKind::Star.unit_contours(), pos2(4.8, 1.2), vec2(2.6, 2.5), PALETTE[2]);
@@ -2497,6 +2506,107 @@ impl App {
         self.status.clear();
     }
 
+    /// Full-screen cut-progress overlay, modelled on Design Space's progress window: a dimmed scrim
+    /// with a centered card that shows a spinner + "Cutting…" while the design streams to the
+    /// machine, then flips in place to "Cut complete" with a prominent Done button once the final
+    /// pass is acknowledged. The scrim swallows clicks so the canvas can't be edited mid-cut.
+    ///
+    /// Timing note: "Cut complete" currently fires when the machine has acknowledged every command
+    /// into its buffer (end of streaming). The blade may finish its last buffered moves a moment
+    /// later; a true motion-complete poll (0x60 GetMachineStatus until matInMotion == 0) is the
+    /// hardware-verified follow-up.
+    fn cut_overlay(&mut self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        // Dimmed scrim that also absorbs input to the UI behind it.
+        egui::Area::new(egui::Id::new("cut_overlay_scrim"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                ui.allocate_response(screen.size(), egui::Sense::click_and_drag());
+                ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(190));
+            });
+
+        let done = self.cut_done_ready;
+        let mut finish = false;
+        let mut stop = false;
+        egui::Area::new(egui::Id::new("cut_overlay_card"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(SURFACE())
+                    .stroke(Stroke::new(1.0, BORDER()))
+                    .corner_radius(16)
+                    .inner_margin(28)
+                    .shadow(shadow(18, 24))
+                    .show(ui, |ui| {
+                        ui.set_width(300.0);
+                        ui.vertical_centered(|ui| {
+                            if done {
+                                // Paint the check: the app font has no ✓ glyph, so draw a green disc
+                                // with a white tick instead of rendering tofu.
+                                let (rect, _) = ui.allocate_exact_size(vec2(60.0, 60.0), egui::Sense::hover());
+                                let c = rect.center();
+                                let p = ui.painter();
+                                p.circle_filled(c, 28.0, ACCENT);
+                                p.line_segment([c + vec2(-11.0, 1.0), c + vec2(-3.0, 9.0)], Stroke::new(3.5, Color32::WHITE));
+                                p.line_segment([c + vec2(-3.0, 9.0), c + vec2(12.0, -10.0)], Stroke::new(3.5, Color32::WHITE));
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("Cut complete").size(20.0).strong().color(INK()));
+                                ui.add_space(3.0);
+                                ui.label(RichText::new("Your design has finished cutting.").size(13.0).color(MUTED()));
+                                ui.add_space(18.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Done").color(Color32::WHITE).strong().size(15.0))
+                                            .fill(ACCENT)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(12))
+                                            .min_size(vec2(224.0, 42.0)),
+                                    )
+                                    .on_hover_text("Unload the mat and return to the canvas.")
+                                    .clicked()
+                                {
+                                    finish = true;
+                                }
+                            } else {
+                                ui.add(egui::Spinner::new().size(40.0).color(ACCENT));
+                                ui.add_space(12.0);
+                                ui.label(RichText::new("Cutting…").size(20.0).strong().color(INK()));
+                                ui.add_space(3.0);
+                                ui.label(
+                                    RichText::new("Sending your design to the machine. Keep it powered and don't move the mat.")
+                                        .size(13.0)
+                                        .color(MUTED()),
+                                );
+                                ui.add_space(18.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Stop cutting").color(Color32::WHITE).strong())
+                                            .fill(DANGER)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(10))
+                                            .min_size(vec2(224.0, 34.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    stop = true;
+                                }
+                            }
+                        });
+                    });
+            });
+        if finish {
+            self.done_cutting();
+        }
+        if stop {
+            self.stop_cutting();
+        }
+        if !done {
+            ctx.request_repaint(); // keep the spinner animating while streaming
+        }
+    }
+
     /// Add an item's contours (already offset into mat coordinates) to the per-operation group list,
     /// keeping first-seen operation order so the machine cuts one tool at a time (like Design Space).
     fn push_group(groups: &mut Vec<(Operation, Vec<machine::DrawRecord>)>, op: Operation, recs: Vec<machine::DrawRecord>) {
@@ -3114,6 +3224,9 @@ impl eframe::App for App {
             Screen::Make => self.make_screen(ui),
             Screen::Home => self.home_screen(ui),
             Screen::MyStuff => self.my_stuff_screen(ui),
+        }
+        if self.screen == Screen::Make && (self.cutting || self.cut_done_ready) {
+            self.cut_overlay(&ctx);
         }
         self.new_project_window(&ctx);
         self.settings_window(&ctx);
@@ -5730,7 +5843,7 @@ impl App {
                 ui.label(RichText::new("Commands").size(13.0).strong().color(INK()));
                 ui.add_enabled_ui(self.connected.is_some(), |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        for cmd in [Cmd::SendZeros, Cmd::GetInterfaceState, Cmd::ReadErrorSeverity, Cmd::ClearError, Cmd::HomeTheta, Cmd::ScanForEdge, Cmd::GetPersistentValueCount, Cmd::NewAes] {
+                        for cmd in [Cmd::SendZeros, Cmd::GetInterfaceState, Cmd::ReadErrorSeverity, Cmd::ClearError, Cmd::HomeTheta, Cmd::GetPersistentValueCount, Cmd::NewAes] {
                             if secondary_button(ui, cmd.label()).clicked() {
                                 self.send(cmd);
                             }
