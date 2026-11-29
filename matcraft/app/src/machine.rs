@@ -1080,11 +1080,16 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                                 }
                             }
                         }
-                        // Home the carriage, then detect/seat the installed tool.
-                        for (label, body) in [
-                            ("home", home_theta_body(HOME_INITIAL)),
-                            ("detect tool", tool_detect_body()),
-                        ] {
+                        // Home the carriage (clamp B homes with F0 08, the clamp-A pen with F0 02),
+                        // then detect/seat the installed tool — but only for clamp-B tools. DS skips
+                        // EA for the pen, and sending it seats the clamp-B housing, pulling a pen job
+                        // onto the wrong clamp; the OpProfile says which to do.
+                        let mut prep: Vec<(&str, Vec<u8>)> =
+                            vec![("home", home_theta_body(setup.profile.home_selector))];
+                        if setup.profile.detect_tool {
+                            prep.push(("detect tool", tool_detect_body()));
+                        }
+                        for (label, body) in prep {
                             if p.write_all(&framed(&body, key.as_ref())).is_ok() {
                                 match read_reply(p.as_mut(), key.as_ref(), Duration::from_secs(15)) {
                                     Ok(Some(reply)) => send(Event::Log(format!("← {label} {}", hex(&reply)))),
@@ -1563,14 +1568,22 @@ pub struct OpProfile {
     /// Tool-detect (0xEA) reply code the firmware returns for this tool, if it distinguishes it
     /// (0x04 scoring wheel, 0x06 debossing, 0x07 engraving); `None` for the drag blade/pen/stylus.
     pub expect_tool: Option<u8>,
+    /// HomeTheta (0xF0) selector sent during tool prep. Clamp B (blade/wheel/tips) homes with 0x08;
+    /// the clamp-A accessory (pen/stylus) homes with 0x02 — this is what routes motion to clamp A
+    /// (verified by diffing a live DS pen-draw vs blade-cut wire capture).
+    pub home_selector: u8,
+    /// Whether to run the tool-detect (0xEA) during prep. Clamp-B QuickSwap tools are detected;
+    /// the pen (clamp A) is NOT — DS skips EA for it, and sending EA seats the clamp-B housing.
+    pub detect_tool: bool,
     /// True only for the drag-blade cut, whose bytes are hardware-verified. False = derived only.
     pub verified: bool,
 }
 
 impl OpProfile {
-    /// The hardware-verified drag-blade cut: `30` byte1 0x08 / selector 0, tool flags 0x02, drag speed.
+    /// The hardware-verified drag-blade cut: `30` byte1 0x08 / selector 0, tool flags 0x02, drag
+    /// speed, home with F0 08 and run the EA tool-detect (clamp B).
     pub const fn drag_cut() -> OpProfile {
-        OpProfile { state_byte1: 0x08, selector: 0x00, tool_flags: 0x02, engrave_speed: false, expect_tool: None, verified: true }
+        OpProfile { state_byte1: 0x08, selector: 0x00, tool_flags: 0x02, engrave_speed: false, expect_tool: None, home_selector: 0x08, detect_tool: true, verified: true }
     }
 
     /// The tool-state/speed profile Design Space uses for an [`Operation`]. Everything but `Cut`
@@ -1581,20 +1594,19 @@ impl OpProfile {
         match op {
             // Drag-blade cut and print-then-cut: the verified path.
             Cut | Print => OpProfile::drag_cut(),
-            // Pen draw: the DRAW art-type (2) dispatches to case 0x5a764 (confirmed by reading the
-            // art-type jump table at 0x5a800 from the PE): raw_state 1 + mode-default 1 → byte1 0x89,
-            // selector 0x02, internal head enum 0 (clamp A). These are the real DS SetMachineState
-            // bytes for a pen. NOTE: the clamp (head) enum does NOT appear to travel in 0x30 — the
-            // firmware may select clamp A from device+0x158 (=2 for the pen/stylus, 0/1 for the
-            // blade), still being traced — so this may drive clamp B until that selector is found.
-            Draw | Guide => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: false, expect_tool: None, verified: false },
-            // Scoring wheel: raw_state 0 + mode bit → byte1 0x88; selector 3; flags 0x03; detect 0x04.
-            Score => OpProfile { state_byte1: 0x88, selector: 0x03, tool_flags: 0x03, engrave_speed: false, expect_tool: Some(0x04), verified: false },
-            // Engraving tip: raw_state 1 + mode bit → 0x89; selector 2 (unresolved); flags 0x02;
+            // Pen draw (clamp A): the full clamp-A setup, confirmed by diffing a live DS pen-draw
+            // wire capture against a blade cut. SetMachineState byte1 0x89 / selector 0x02 (DRAW
+            // case 0x5a764), home with F0 02, and SKIP the EA tool-detect (DS does not detect the
+            // pen; sending EA seats the clamp-B housing). Those three together route to clamp A.
+            Draw | Guide => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: false, expect_tool: None, home_selector: 0x02, detect_tool: false, verified: false },
+            // Scoring wheel (clamp B): byte1 0x88; selector 3; flags 0x03; detect 0x04. (The scoring
+            // STYLUS would be clamp A like the pen; we map Score to the wheel.)
+            Score => OpProfile { state_byte1: 0x88, selector: 0x03, tool_flags: 0x03, engrave_speed: false, expect_tool: Some(0x04), home_selector: 0x08, detect_tool: true, verified: false },
+            // Engraving tip (clamp B QuickSwap): byte1 0x89; selector 2 (unresolved); flags 0x02;
             // engrave speed; detect 0x07.
-            Engrave => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x07), verified: false },
-            // Debossing tip: 0x89; selector 3 (unresolved); flags 0x02; engrave speed; detect 0x06.
-            Deboss => OpProfile { state_byte1: 0x89, selector: 0x03, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x06), verified: false },
+            Engrave => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x07), home_selector: 0x08, detect_tool: true, verified: false },
+            // Debossing tip (clamp B QuickSwap): 0x89; selector 3 (unresolved); flags 0x02; engrave speed; detect 0x06.
+            Deboss => OpProfile { state_byte1: 0x89, selector: 0x03, tool_flags: 0x02, engrave_speed: true, expect_tool: Some(0x06), home_selector: 0x08, detect_tool: true, verified: false },
             // Perforation / wavy blades: no captured profile — fall back to the drag-blade setup.
             Wave | Perforate => OpProfile { verified: false, ..OpProfile::drag_cut() },
         }
@@ -2070,6 +2082,10 @@ mod tests {
         let draw = OpProfile::for_op(Operation::Draw);
         assert_eq!((draw.state_byte1, draw.selector, draw.tool_flags), (0x89, 0x02, 0x02));
         assert!(!draw.verified);
+        // Clamp-A prep (from the live capture diff): pen homes with F0 02 and skips the EA detect.
+        assert_eq!((draw.home_selector, draw.detect_tool), (0x02, false));
+        // Clamp-B cut homes with F0 08 and runs EA.
+        assert_eq!((cut.home_selector, cut.detect_tool), (0x08, true));
         // Scoring wheel: 0x88 / selector 3 / flags 0x03 / detect 0x04.
         let score = OpProfile::for_op(Operation::Score);
         assert_eq!((score.state_byte1, score.selector, score.tool_flags, score.expect_tool), (0x88, 0x03, 0x03, Some(0x04)));
