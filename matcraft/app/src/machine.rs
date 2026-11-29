@@ -1503,6 +1503,12 @@ pub const MULTIDRAW_MAX_RECORDS: usize = 56;
 /// One draw record: (kind, x, y) with x and y in inches on the mat.
 pub type DrawRecord = (u8, f32, f32);
 
+/// Default pen downforce (Z encoder counts) for a Draw when no manual pressure is set — the value
+/// Design Space sent in SetMachineState (`30 89 .. 02 03 4d`) for a pen on paper, from a live
+/// wire capture. A pen Draw must have a nonzero pressure so the tool setup (which selects clamp A)
+/// actually runs.
+pub const PEN_DEFAULT_PRESSURE: u16 = 0x034d;
+
 /// Turn mat contours (polylines, points in inches) into ordered draw records: a travel move to the
 /// first point of each contour, then a cut line to each following point (closed contours get a final
 /// line back to their first point), and finally a terminal travel move at the contour's last cutting
