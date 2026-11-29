@@ -238,6 +238,9 @@ fn main() -> eframe::Result<()> {
             if std::env::args().any(|a| a == "--machine") {
                 inner.open_machine_panel();
             }
+            if std::env::args().any(|a| a == "--demo") {
+                inner.connect_demo();
+            }
             Ok(match shot {
                 Some(path) => Box::new(Shot {
                     inner,
