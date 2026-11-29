@@ -113,6 +113,10 @@ pub fn payload(cmd: Cmd, theta_degrees: f32) -> Vec<u8> {
             }
             v
         }
+        // Cancel a running (buffered) cut: Design Space sends `68 FF`, not a bare `68` — the FF is
+        // what actually halts the carriage (CricutDevice.exe abort helper 0x72660, Athena writes
+        // FF at 0xfb32a). A bare 0x68 did not stop a buffered cut on the real Maker.
+        Cmd::AbortCutting => vec![cmd.code(), 0xFF],
         _ => vec![cmd.code()],
     }
 }
@@ -1137,9 +1141,9 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                             // immediately, including during a long buffer-full wait. Tell the machine
                             // to abort (0x68) so the carriage halts, not just the host stream.
                             if stop_worker.load(Ordering::Relaxed) {
-                                let _ = p.write_all(&framed(&[Cmd::AbortCutting.code()], key.as_ref()));
+                                let _ = p.write_all(&framed(&payload(Cmd::AbortCutting, 0.0), key.as_ref()));
                                 let _ = read_reply(p.as_mut(), key.as_ref(), Duration::from_secs(5));
-                                stopped = Some("Stopped by the Stop button — sent Stop cutting (0x68) to the machine.".into());
+                                stopped = Some("Stopped by the Stop button — sent Stop cutting (0x68 FF) to the machine.".into());
                                 break 'job;
                             }
                             if let Err(e) = p.write_all(&frame) {
@@ -1577,9 +1581,12 @@ impl OpProfile {
         match op {
             // Drag-blade cut and print-then-cut: the verified path.
             Cut | Print => OpProfile::drag_cut(),
-            // Pen draw: DS emits the same setup bytes as the drag cut (byte1 0x08, selector 0,
-            // flags 0x02). Only the physical tool and force differ. Lowest-risk, hardware-testable.
-            Draw | Guide => OpProfile { verified: false, ..OpProfile::drag_cut() },
+            // Pen draw: the pen sits in clamp A (the accessory clamp), not clamp B like the blade,
+            // so it must drive the A/ZA axis. On the real Maker the old "same bytes as cut" profile
+            // drove clamp B and the pen never moved. The clamp-A bit is raw_state 1 → byte1 0x09
+            // (matching the scoring stylus, also clamp A); selector 0, flags 0x02. DERIVED — if the
+            // pen still doesn't engage, the next thing to try is byte1 0x89 (adds the path-mode bit).
+            Draw | Guide => OpProfile { state_byte1: 0x09, selector: 0x00, tool_flags: 0x02, engrave_speed: false, expect_tool: None, verified: false },
             // Scoring wheel: raw_state 0 + mode bit → byte1 0x88; selector 3; flags 0x03; detect 0x04.
             Score => OpProfile { state_byte1: 0x88, selector: 0x03, tool_flags: 0x03, engrave_speed: false, expect_tool: Some(0x04), verified: false },
             // Engraving tip: raw_state 1 + mode bit → 0x89; selector 2 (unresolved); flags 0x02;
@@ -2053,12 +2060,14 @@ mod tests {
     #[test]
     fn op_profiles_match_the_decompiled_tool_states() {
         use crate::geometry::Operation;
-        // Cut and pen Draw send the same (verified) drag-blade setup bytes; only Cut is verified.
+        // The drag-blade cut keeps the verified clamp-B bytes.
         let cut = OpProfile::for_op(Operation::Cut);
         assert_eq!((cut.state_byte1, cut.selector, cut.tool_flags, cut.engrave_speed), (0x08, 0x00, 0x02, false));
         assert!(cut.verified);
+        // Pen draw drives clamp A (the accessory clamp): byte1 0x09 (raw_state 1), not the cut's
+        // clamp-B 0x08. Flags/selector stay 0x02 / 0.
         let draw = OpProfile::for_op(Operation::Draw);
-        assert_eq!((draw.state_byte1, draw.selector, draw.tool_flags), (0x08, 0x00, 0x02));
+        assert_eq!((draw.state_byte1, draw.selector, draw.tool_flags), (0x09, 0x00, 0x02));
         assert!(!draw.verified);
         // Scoring wheel: 0x88 / selector 3 / flags 0x03 / detect 0x04.
         let score = OpProfile::for_op(Operation::Score);
@@ -2082,6 +2091,8 @@ mod tests {
     fn mat_button_and_status_bodies() {
         assert_eq!(mat_button_body(), vec![0x85, 0x01]);
         assert_eq!(machine_status_body(), vec![0x60, 0x00, 0x00, 0x00]);
+        // Cancel a buffered cut is 68 FF (a bare 0x68 did not halt the real Maker).
+        assert_eq!(payload(Cmd::AbortCutting, 0.0), vec![0x68, 0xFF]);
     }
 
     #[test]
