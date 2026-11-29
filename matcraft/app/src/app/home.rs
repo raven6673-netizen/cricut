@@ -3,6 +3,22 @@
 use super::projects::{self, Icon, ProjectType, Template};
 use super::*;
 
+/// Something the user asked for from the home screen. Collected while a home iteration draws, then
+/// applied once at the end so every iteration keeps the exact same set of home functions: start a
+/// blank canvas, upload art, open the project-type picker, jump to My Stuff, open the current canvas
+/// (which kicks off `auto_connect`), open a saved project, start a template, or connect the machine.
+enum HomeAct {
+    Blank,
+    Upload,
+    Picker(Option<ProjectType>),
+    MyStuff,
+    Canvas,
+    OpenMachine,
+    Connect,
+    Open(std::path::PathBuf),
+    Start(ProjectType, String, Vec2),
+}
+
 /// A simple line drawing for a project type or template tile.
 pub(super) fn draw_template_icon(p: &egui::Painter, r: Rect, icon: Icon, col: Color32) {
     let c = r.center();
@@ -339,169 +355,391 @@ impl App {
         if self.my_stuff.is_none() {
             self.scan_my_stuff();
         }
-        egui::CentralPanel::no_frame().frame(egui::Frame::NONE.fill(BG())).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                let full_w = ui.available_width();
-                // the welcome band (title + search); the four ways in sit below it as cards
-                let (band, _) = ui.allocate_exact_size(vec2(full_w, 170.0), Sense::hover());
-                let p = ui.painter();
-                let mut mesh = Mesh::default();
-                let top = Color32::from_rgb(0x0d, 0x8a, 0x5b);
-                let bottom = themed(Color32::from_rgb(0xd8, 0xf2, 0xe6), Color32::from_rgb(0x15, 0x30, 0x26));
-                mesh.colored_vertex(band.left_top(), top);
-                mesh.colored_vertex(band.right_top(), top);
-                mesh.colored_vertex(band.right_bottom(), bottom);
-                mesh.colored_vertex(band.left_bottom(), bottom);
-                mesh.add_triangle(0, 1, 2);
-                mesh.add_triangle(0, 2, 3);
-                p.add(Shape::mesh(mesh));
-                // a soft wave across the middle
-                let wave: Vec<Pos2> = (0..=60)
-                    .map(|k| {
-                        let t = k as f32 / 60.0;
-                        pos2(band.left() + t * band.width(), band.top() + 118.0 + (t * std::f32::consts::TAU).sin() * 10.0)
+        let variant = self.home_variant;
+        let act = egui::CentralPanel::no_frame()
+            .frame(egui::Frame::NONE.fill(BG()))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .show(ui, |ui| match variant {
+                        2 => self.home_gallery(ui),
+                        3 => self.home_outcomes(ui),
+                        4 => self.home_console(ui),
+                        _ => self.home_studio(ui),
                     })
-                    .chain([band.right_bottom(), band.left_bottom()])
-                    .collect();
-                p.add(Shape::convex_polygon(vec![band.left_bottom(), band.right_bottom()], Color32::TRANSPARENT, Stroke::NONE));
-                let mut wm = Mesh::default();
-                let base = wm.vertices.len() as u32;
-                for w in wave.iter().take(61) {
-                    wm.colored_vertex(*w, bottom);
-                    wm.colored_vertex(pos2(w.x, band.bottom()), bottom);
+                    .inner
+            })
+            .inner;
+        if let Some(act) = act {
+            self.apply_home_act(act);
+        }
+    }
+
+    /// Carry out whatever the user clicked on the home screen. Shared by all four iterations so each
+    /// one keeps identical behaviour — only the layout differs.
+    fn apply_home_act(&mut self, act: HomeAct) {
+        match act {
+            HomeAct::Blank => self.start_project(ProjectType::Blank, None, Vec2::ZERO),
+            HomeAct::Upload => {
+                self.start_project(ProjectType::Blank, None, Vec2::ZERO);
+                self.drawer = Drawer::Upload;
+            }
+            HomeAct::Picker(kind) => self.open_new_project(kind),
+            HomeAct::MyStuff => {
+                self.my_stuff = None;
+                self.screen = Screen::MyStuff;
+            }
+            HomeAct::Canvas => {
+                self.screen = Screen::Design;
+                self.auto_connect();
+            }
+            HomeAct::OpenMachine => self.show_machine = true,
+            HomeAct::Connect => {
+                self.auto_connect();
+                self.show_machine = true;
+            }
+            HomeAct::Open(p) => {
+                if let Err(e) = self.open_project_file(&p) {
+                    self.status = format!("Couldn't open: {e}");
                 }
-                for k in 0..60u32 {
-                    let a = base + k * 2;
-                    wm.add_triangle(a, a + 1, a + 2);
-                    wm.add_triangle(a + 1, a + 3, a + 2);
+            }
+            HomeAct::Start(t, name, size) => self.start_project(t, Some(&name), size),
+        }
+    }
+
+    /// The home search field. Mutates `home_search`; results are drawn by [`home_search_results`].
+    fn home_search_field(&mut self, ui: &mut Ui, width: f32) {
+        ui.add(
+            egui::TextEdit::singleline(&mut self.home_search)
+                .hint_text("Search project types…")
+                .desired_width(width)
+                .margin(Margin::symmetric(12, 9))
+                .font(FontId::proportional(14.0)),
+        );
+    }
+
+    /// Live search across every template; a click starts that project. Shown in every iteration when
+    /// the search box has text, so searching works the same everywhere.
+    fn home_search_results(&mut self, ui: &mut Ui) -> Option<HomeAct> {
+        let q = self.home_search.trim().to_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        let mut act = None;
+        ui.label(RichText::new("Matching projects").size(16.0).strong().color(INK()));
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+            let mut any = false;
+            for t in ProjectType::ALL {
+                for tpl in projects::templates(t) {
+                    if tpl.name.to_lowercase().contains(&q) || t.label().to_lowercase().contains(&q) {
+                        any = true;
+                        if template_tile(ui, &tpl, false, 118.0).clicked() {
+                            act = Some(HomeAct::Start(t, tpl.name.to_string(), vec2(tpl.sizes[0].1, tpl.sizes[0].2)));
+                        }
+                    }
                 }
-                p.add(Shape::mesh(wm));
-                p.text(band.center_top() + vec2(0.0, 48.0), Align2::CENTER_CENTER, "What do you want to make?", FontId::proportional(24.0), Color32::WHITE);
-                // search box
-                let sr = Rect::from_center_size(band.center_top() + vec2(0.0, 104.0), vec2(460.0, 38.0));
-                let mut sui = ui.new_child(egui::UiBuilder::new().max_rect(sr));
-                sui.add(
-                    egui::TextEdit::singleline(&mut self.home_search)
-                        .hint_text("Search project types...")
-                        .desired_width(460.0)
-                        .margin(Margin::symmetric(14, 9))
-                        .font(FontId::proportional(14.0)),
-                );
-                // Four ways into the app, each a distinct entry point (item E): a blank canvas, an
-                // image/SVG upload, the project-type picker, and recent saved projects. Each card has
-                // its own accent colour and icon so they read as four different starting angles.
-                ui.add_space(16.0);
-                let mut action: Option<u8> = None;
-                egui::Frame::NONE.inner_margin(Margin::symmetric(40, 0)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let cards: [(&str, &str, &str, Color32); 4] = [
-                        ("Blank Canvas", "Start from scratch on an empty mat.", "New", ACCENT),
-                        ("Upload Image or SVG", "Bring in an SVG, DXF or photo to cut.", "Upload", Color32::from_rgb(0x3f, 0x8c, 0xdc)),
-                        ("Project Types", "Cards, vinyl, iron-on, engraving & more.", "Shapes", Color32::from_rgb(0xe0, 0x8a, 0x1e)),
-                        ("Recent Projects", "Open something you saved in My Stuff.", "Projects", Color32::from_rgb(0x8e, 0x5c, 0xd6)),
-                    ];
-                    let gap = 16.0;
-                    let cw = ((ui.available_width() - gap * 3.0) / 4.0).max(150.0);
-                    let ch = 148.0;
+            }
+            if !any {
+                ui.label(RichText::new("Nothing matches. Try \"mug\", \"shirt\" or \"engrave\".").color(MUTED()));
+            }
+        });
+        act
+    }
+
+    // -------------------------------------------------------------- iteration 1: Studio
+    // Action-first, asymmetric. One big "start" column on the left (headline, search, the three
+    // ways to begin a design) with a quieter "Jump back in" rail on the right for current + recent
+    // work. The wordmark sits as a slim line above, never a marketing hero.
+    fn home_studio(&mut self, ui: &mut Ui) -> Option<HomeAct> {
+        let mut act: Option<HomeAct> = None;
+        let current = self.items.len();
+        let pname = self.project_name.clone();
+        let list = self.my_stuff.clone().unwrap_or_default();
+        egui::Frame::NONE.inner_margin(Margin { left: 44, right: 44, top: 28, bottom: 28 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let (wr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+            draw_wordmark(ui.painter(), wr.left_center(), 27.0);
+            ui.add_space(26.0);
+
+            let full = ui.available_width();
+            let gap = 30.0;
+            let right_w = (full * 0.34).clamp(280.0, 340.0);
+            let left_w = (full - right_w - gap).max(320.0);
+
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_min_width(left_w);
+                    ui.label(RichText::new("What will you make today?").size(30.0).strong().color(INK()));
+                    ui.add_space(5.0);
+                    ui.label(RichText::new("Start a fresh mat, bring in your own art, or pick a project type and we'll set it up.").size(14.0).color(MUTED()));
+                    ui.add_space(20.0);
+                    self.home_search_field(ui, left_w - 2.0);
+                    ui.add_space(20.0);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        for (k, (title, sub, icon, accent)) in cards.iter().enumerate() {
-                            let (r, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click());
-                            let hovered = resp.hovered();
-                            if hovered {
-                                ui.painter().add(shadow(14, 32).as_shape(r, CornerRadius::same(14)));
-                            }
-                            ui.painter().rect_filled(r, 14.0, SURFACE());
-                            ui.painter().rect_stroke(r, 14.0, Stroke::new(if hovered { 2.0 } else { 1.0 }, if hovered { *accent } else { BORDER() }), StrokeKind::Inside);
-                            // accent strip across the top so each card is distinct at a glance
-                            let strip = Rect::from_min_max(r.min, pos2(r.right(), r.top() + 6.0));
-                            ui.painter().rect_filled(strip, CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, *accent);
-                            // icon in an accent-tinted disc
-                            let ic = pos2(r.left() + 36.0, r.top() + 50.0);
-                            ui.painter().circle_filled(ic, 22.0, accent.gamma_multiply(0.18));
-                            draw_icon(ui.painter(), ic, icon, *accent);
-                            ui.painter().text(pos2(r.left() + 18.0, r.top() + 84.0), Align2::LEFT_TOP, *title, FontId::proportional(15.5), INK());
-                            let g = ui.painter().layout(sub.to_string(), FontId::proportional(12.0), MUTED(), r.width() - 34.0);
-                            ui.painter().galley(pos2(r.left() + 18.0, r.top() + 108.0), g, MUTED());
-                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                action = Some(k as u8);
-                            }
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        if hero_button(ui, "Blank canvas", "New", true).clicked() {
+                            act = Some(HomeAct::Blank);
+                        }
+                        if hero_button(ui, "Upload image / SVG", "Upload", false).clicked() {
+                            act = Some(HomeAct::Upload);
+                        }
+                        if hero_button(ui, "Project types", "Shapes", false).clicked() {
+                            act = Some(HomeAct::Picker(None));
                         }
                     });
                 });
-                match action {
-                    Some(0) => {
-                        self.start_project(ProjectType::Blank, None, Vec2::ZERO);
-                        return;
+                ui.add_space(gap);
+                ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_min_width(right_w);
+                    if let Some(a) = jump_back_panel(ui, current, &pname, &list) {
+                        act = Some(a);
                     }
-                    Some(1) => {
-                        self.start_project(ProjectType::Blank, None, Vec2::ZERO);
-                        self.drawer = Drawer::Upload;
-                        return;
-                    }
-                    Some(2) => self.open_new_project(None),
-                    Some(3) => {
-                        self.my_stuff = None;
-                        self.screen = Screen::MyStuff;
-                        return;
-                    }
-                    _ => {}
-                }
+                });
+            });
 
-                ui.add_space(18.0);
-                let inner = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
-                    egui::Frame::NONE.inner_margin(Margin::symmetric(40, 0)).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        add(ui)
+            if !self.home_search.trim().is_empty() {
+                ui.add_space(24.0);
+                if let Some(a) = self.home_search_results(ui) {
+                    act = Some(a);
+                }
+            }
+        });
+        act
+    }
+
+    // -------------------------------------------------------------- iteration 2: Gallery
+    // Project-library first. A slim top bar carries the wordmark, search and the entry chips; the
+    // body is a big wall of saved work, with "continue" as the first tile and a dashed "new" tile at
+    // the end. For people who live in their past projects.
+    fn home_gallery(&mut self, ui: &mut Ui) -> Option<HomeAct> {
+        let mut act: Option<HomeAct> = None;
+        let current = self.items.len();
+        let pname = self.project_name.clone();
+        let list = self.my_stuff.clone().unwrap_or_default();
+        egui::Frame::NONE
+            .fill(SURFACE())
+            .stroke(Stroke::new(1.0, BORDER()))
+            .inner_margin(Margin { left: 28, right: 28, top: 13, bottom: 13 })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (wr, _) = ui.allocate_exact_size(vec2(176.0, 30.0), Sense::hover());
+                    draw_wordmark(ui.painter(), wr.left_center(), 25.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if chip_button(ui, "Project types", "Shapes").clicked() {
+                            act = Some(HomeAct::Picker(None));
+                        }
+                        if chip_button(ui, "Upload", "Upload").clicked() {
+                            act = Some(HomeAct::Upload);
+                        }
+                        if chip_button(ui, "New blank", "New").clicked() {
+                            act = Some(HomeAct::Blank);
+                        }
+                        ui.add_space(6.0);
+                        self.home_search_field(ui, 230.0);
                     });
-                };
-                // search results across every template
-                let q = self.home_search.trim().to_lowercase();
-                let mut start: Option<(ProjectType, String, Vec2)> = None;
-                if !q.is_empty() {
-                    inner(ui, &mut |ui: &mut Ui| {
-                        ui.label(RichText::new("Matching projects").size(17.0).strong().color(INK()));
-                        ui.add_space(4.0);
-                        ui.horizontal_wrapped(|ui| {
-                            let mut any = false;
-                            for t in ProjectType::ALL {
-                                for tpl in projects::templates(t) {
-                                    if tpl.name.to_lowercase().contains(&q) || t.label().to_lowercase().contains(&q) {
-                                        any = true;
-                                        if template_tile(ui, &tpl, false, 120.0).clicked() {
-                                            start = Some((t, tpl.name.to_string(), vec2(tpl.sizes[0].1, tpl.sizes[0].2)));
-                                        }
-                                    }
-                                }
-                            }
-                            if !any {
-                                ui.label(RichText::new("Nothing matches. Try \"mug\", \"shirt\" or \"engrave\".").color(MUTED()));
-                            }
-                        });
+                });
+            });
+        egui::Frame::NONE.inner_margin(Margin { left: 28, right: 28, top: 22, bottom: 24 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !self.home_search.trim().is_empty() {
+                if let Some(a) = self.home_search_results(ui) {
+                    act = Some(a);
+                }
+                return;
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Your projects").size(20.0).strong().color(INK()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if link_button(ui, "See all in My Stuff").clicked() {
+                        act = Some(HomeAct::MyStuff);
+                    }
+                });
+            });
+            ui.label(RichText::new("Pick up a recent design, or start a new one.").size(12.5).color(MUTED()));
+            ui.add_space(16.0);
+            if current == 0 && list.is_empty() {
+                gallery_empty(ui, &mut act);
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
+                if current > 0 && continue_tile(ui, &pname, current).clicked() {
+                    act = Some(HomeAct::Canvas);
+                }
+                for sp in list.iter().take(11) {
+                    if project_tile(ui, sp).clicked() {
+                        act = Some(HomeAct::Open(sp.path.clone()));
+                    }
+                }
+                if new_tile(ui).clicked() {
+                    act = Some(HomeAct::Picker(None));
+                }
+            });
+        });
+        act
+    }
+
+    // -------------------------------------------------------------- iteration 3: Outcomes
+    // Guided by what you want to make. A restrained banner band up top (wordmark + a utility row of
+    // search / blank / upload), then a grid of project-type tiles as the main event, each opening the
+    // picker already on that type. Recent work is a modest strip underneath.
+    fn home_outcomes(&mut self, ui: &mut Ui) -> Option<HomeAct> {
+        let mut act: Option<HomeAct> = None;
+        let current = self.items.len();
+        let pname = self.project_name.clone();
+        let list = self.my_stuff.clone().unwrap_or_default();
+
+        let full_w = ui.available_width();
+        let (band, _) = ui.allocate_exact_size(vec2(full_w, 90.0), Sense::hover());
+        ui.painter().rect_filled(band, 0.0, SURFACE());
+        ui.painter().rect_filled(Rect::from_min_max(band.left_top(), pos2(band.right(), band.top() + 3.0)), 0.0, ACCENT);
+        ui.painter().line_segment([band.left_bottom(), band.right_bottom()], Stroke::new(1.0, BORDER()));
+        draw_wordmark(ui.painter(), band.left_center() + vec2(44.0, 0.0), 29.0);
+        let util = Rect::from_min_max(pos2(band.right() - 474.0, band.top()), band.right_bottom());
+        let mut uui = ui.new_child(egui::UiBuilder::new().max_rect(util.shrink2(vec2(44.0, 29.0))).layout(Layout::right_to_left(Align::Center)));
+        {
+            let ui = &mut uui;
+            if chip_button(ui, "Upload", "Upload").clicked() {
+                act = Some(HomeAct::Upload);
+            }
+            if chip_button(ui, "Blank", "New").clicked() {
+                act = Some(HomeAct::Blank);
+            }
+            ui.add_space(6.0);
+            self.home_search_field(ui, 200.0);
+        }
+
+        egui::Frame::NONE.inner_margin(Margin { left: 44, right: 44, top: 22, bottom: 24 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !self.home_search.trim().is_empty() {
+                if let Some(a) = self.home_search_results(ui) {
+                    act = Some(a);
+                }
+                return;
+            }
+            ui.label(RichText::new("What do you want to make?").size(22.0).strong().color(INK()));
+            ui.label(RichText::new("Choose a project type and MatCraft sets the size, material and tools for you.").size(13.0).color(MUTED()));
+            ui.add_space(16.0);
+
+            let kinds: Vec<ProjectType> = ProjectType::ALL.into_iter().filter(|t| *t != ProjectType::Blank).collect();
+            let cols = 4.0;
+            let gap = 16.0;
+            let cw = ((ui.available_width() - gap * (cols - 1.0)) / cols).max(150.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(gap, gap);
+                for t in kinds {
+                    if outcome_card(ui, t, cw, 132.0).clicked() {
+                        act = Some(HomeAct::Picker(Some(t)));
+                    }
+                }
+            });
+
+            ui.add_space(24.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Recent projects").size(16.0).strong().color(INK()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if link_button(ui, "See all in My Stuff").clicked() {
+                        act = Some(HomeAct::MyStuff);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+                if current > 0 && continue_tile(ui, &pname, current).clicked() {
+                    act = Some(HomeAct::Canvas);
+                }
+                if current == 0 && list.is_empty() {
+                    ui.label(RichText::new("Saved projects appear here once you save your first design.").color(MUTED()));
+                }
+                for sp in list.iter().take(5) {
+                    if project_tile(ui, sp).clicked() {
+                        act = Some(HomeAct::Open(sp.path.clone()));
+                    }
+                }
+            });
+        });
+        act
+    }
+
+    // -------------------------------------------------------------- iteration 4: Console
+    // A workspace dashboard. Header carries the wordmark, a live machine-status pill and search. Two
+    // columns below: a "quick start" list plus a machine card on the left, current + recent work on
+    // the right. For the maker who wants the machine state in view before they cut.
+    fn home_console(&mut self, ui: &mut Ui) -> Option<HomeAct> {
+        let mut act: Option<HomeAct> = None;
+        let current = self.items.len();
+        let pname = self.project_name.clone();
+        let list = self.my_stuff.clone().unwrap_or_default();
+        let connected = self.connected.clone();
+        let connecting = self.connecting;
+
+        egui::Frame::NONE
+            .fill(SURFACE())
+            .stroke(Stroke::new(1.0, BORDER()))
+            .inner_margin(Margin { left: 28, right: 28, top: 13, bottom: 13 })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (wr, _) = ui.allocate_exact_size(vec2(168.0, 30.0), Sense::hover());
+                    draw_wordmark(ui.painter(), wr.left_center(), 25.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if machine_pill(ui, &connected, connecting).clicked() {
+                            act = Some(HomeAct::OpenMachine);
+                        }
+                        ui.add_space(8.0);
+                        self.home_search_field(ui, 210.0);
+                    });
+                });
+            });
+
+        egui::Frame::NONE.inner_margin(Margin { left: 28, right: 28, top: 20, bottom: 24 }).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !self.home_search.trim().is_empty() {
+                if let Some(a) = self.home_search_results(ui) {
+                    act = Some(a);
+                }
+                return;
+            }
+            let full = ui.available_width();
+            let gap = 24.0;
+            let left_w = (full * 0.36).clamp(260.0, 310.0);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_min_width(left_w);
+                    card(ui, |ui| {
+                        ui.label(RichText::new("Quick start").size(14.0).strong().color(INK()));
+                        ui.add_space(8.0);
+                        if quick_row(ui, "Blank canvas", "Start with an empty mat", "New").clicked() {
+                            act = Some(HomeAct::Blank);
+                        }
+                        if quick_row(ui, "Upload image / SVG", "Bring in SVG, DXF or a photo", "Upload").clicked() {
+                            act = Some(HomeAct::Upload);
+                        }
+                        if quick_row(ui, "Project types", "Cards, vinyl, iron-on, engrave", "Shapes").clicked() {
+                            act = Some(HomeAct::Picker(None));
+                        }
                     });
                     ui.add_space(14.0);
-                }
-                if let Some((t, name, size)) = start {
-                    self.start_project(t, Some(&name), size);
-                    return;
-                }
-
-                // continue the current design
-                let current = self.items.len();
-                let mut go_canvas = false;
-                let mut open_path: Option<std::path::PathBuf> = None;
-                let mut see_all = false;
-                inner(ui, &mut |ui: &mut Ui| {
+                    if let Some(a) = machine_card(ui, &connected, connecting) {
+                        act = Some(a);
+                    }
+                });
+                ui.add_space(gap);
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_min_width(ui.available_width());
                     if current > 0 {
                         card(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
-                                    ui.label(RichText::new("Continue designing").size(16.0).strong().color(INK()));
-                                    ui.label(RichText::new(format!("{}  ·  {} layer(s)", self.project_name, current)).color(MUTED()));
+                                    ui.label(RichText::new("Continue designing").size(15.0).strong().color(INK()));
+                                    ui.label(RichText::new(format!("{pname}  ·  {current} layer(s)")).color(MUTED()));
                                 });
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if primary_button(ui, "Open canvas").clicked() {
-                                        go_canvas = true;
+                                        act = Some(HomeAct::Canvas);
                                     }
                                 });
                             });
@@ -509,41 +747,29 @@ impl App {
                         ui.add_space(14.0);
                     }
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Your projects").size(17.0).strong().color(INK()));
+                        ui.label(RichText::new("Recent projects").size(16.0).strong().color(INK()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if secondary_button(ui, "See all in My Stuff").clicked() {
-                                see_all = true;
+                            if link_button(ui, "See all in My Stuff").clicked() {
+                                act = Some(HomeAct::MyStuff);
                             }
                         });
                     });
-                    ui.add_space(6.0);
-                    let list = self.my_stuff.clone().unwrap_or_default();
+                    ui.add_space(10.0);
                     if list.is_empty() {
-                        ui.label(RichText::new("Projects you save appear here. Start one above, or open the canvas.").color(MUTED()));
+                        ui.label(RichText::new("Projects you save appear here. Start one from the left.").color(MUTED()));
                     }
                     ui.horizontal_wrapped(|ui| {
-                        for sp in list.iter().take(8) {
+                        ui.spacing_mut().item_spacing = vec2(14.0, 14.0);
+                        for sp in list.iter().take(6) {
                             if project_tile(ui, sp).clicked() {
-                                open_path = Some(sp.path.clone());
+                                act = Some(HomeAct::Open(sp.path.clone()));
                             }
                         }
                     });
-                    ui.add_space(20.0);
                 });
-                if go_canvas {
-                    self.screen = Screen::Design;
-                    self.auto_connect();
-                }
-                if see_all {
-                    self.screen = Screen::MyStuff;
-                }
-                if let Some(p) = open_path {
-                    if let Err(e) = self.open_project_file(&p) {
-                        self.status = format!("Couldn't open: {e}");
-                    }
-                }
             });
         });
+        act
     }
 
     pub(super) fn my_stuff_screen(&mut self, ui: &mut Ui) {
@@ -914,4 +1140,329 @@ fn project_tile(ui: &mut Ui, sp: &SavedProject) -> egui::Response {
         .unwrap_or_default();
     ui.painter().text(pos2(r.left() + 10.0, pic.bottom() + 32.0), Align2::LEFT_CENTER, format!("{}  ·  {when}", sp.kind.label()), FontId::proportional(11.0), MUTED());
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// ---------------------------------------------------------------- home iteration helpers
+
+/// The MatCraft wordmark: a small "cutting mat" glyph with a blade stroke, then "Mat" + "Craft". A
+/// restrained, branded line — never a giant marketing hero. `pos` is its left-centre; `h` the mark
+/// height. Returns the total width drawn.
+fn draw_wordmark(p: &egui::Painter, pos: Pos2, h: f32) -> f32 {
+    let mark = Rect::from_min_size(pos2(pos.x, pos.y - h / 2.0), vec2(h, h));
+    let rad = h * 0.26;
+    p.rect_filled(mark, rad, ACCENT_SOFT());
+    p.rect_stroke(mark, rad, Stroke::new(1.6, ACCENT), StrokeKind::Inside);
+    // faint mat grid
+    let grid = ACCENT.gamma_multiply(0.32);
+    for k in 1..3 {
+        let t = k as f32 / 3.0;
+        p.line_segment([pos2(mark.left() + mark.width() * t, mark.top() + 4.0), pos2(mark.left() + mark.width() * t, mark.bottom() - 4.0)], Stroke::new(0.8, grid));
+        p.line_segment([pos2(mark.left() + 4.0, mark.top() + mark.height() * t), pos2(mark.right() - 4.0, mark.top() + mark.height() * t)], Stroke::new(0.8, grid));
+    }
+    // a blade cut across the mat
+    let a = mark.left_bottom() + vec2(mark.width() * 0.24, -mark.height() * 0.20);
+    let b = mark.right_top() + vec2(-mark.width() * 0.16, mark.height() * 0.26);
+    p.line_segment([a, b], Stroke::new(2.2, ACCENT_DARK()));
+    let dir = (b - a).normalized();
+    let perp = vec2(-dir.y, dir.x);
+    p.add(Shape::convex_polygon(vec![b, b - dir * 6.0 + perp * 3.0, b - dir * 6.0 - perp * 3.0], ACCENT_DARK(), Stroke::NONE));
+    // wordmark text
+    let font = FontId::proportional(h * 0.74);
+    let g1 = p.layout_no_wrap("Mat".to_string(), font.clone(), INK());
+    let g2 = p.layout_no_wrap("Craft".to_string(), font, ACCENT_DARK());
+    let tx = mark.right() + h * 0.34;
+    p.galley(pos2(tx, pos.y - g1.size().y / 2.0), g1.clone(), INK());
+    p.galley(pos2(tx + g1.size().x, pos.y - g2.size().y / 2.0), g2.clone(), ACCENT_DARK());
+    (tx + g1.size().x + g2.size().x) - pos.x
+}
+
+/// A shortened copy of `s` with an ellipsis if it is longer than `max` characters.
+fn ellipsize(s: &str, max: usize) -> String {
+    if s.chars().count() > max {
+        s.chars().take(max.saturating_sub(1)).collect::<String>() + "…"
+    } else {
+        s.to_string()
+    }
+}
+
+/// "3 h ago" style relative time for a saved project's modified time.
+fn ago(modified: Option<std::time::SystemTime>) -> String {
+    modified
+        .and_then(|m| m.elapsed().ok())
+        .map(|d| {
+            let m = d.as_secs() / 60;
+            if m < 1 {
+                "just now".to_string()
+            } else if m < 60 {
+                format!("{m} min ago")
+            } else if m < 60 * 24 {
+                format!("{} h ago", m / 60)
+            } else {
+                format!("{} days ago", m / 60 / 24)
+            }
+        })
+        .unwrap_or_default()
+}
+
+/// A pill action button with a line icon. `primary` fills it with the accent; otherwise it is an
+/// outlined surface button. Used by the Studio iteration's three ways to begin.
+fn hero_button(ui: &mut Ui, label: &str, icon: &str, primary: bool) -> egui::Response {
+    let font = FontId::proportional(14.5);
+    let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::WHITE);
+    let w = g.size().x + 54.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
+    let hov = resp.hovered();
+    let (fill, fg) = if primary {
+        (if hov { ACCENT.gamma_multiply(0.92) } else { ACCENT }, Color32::WHITE)
+    } else {
+        (if hov { SUBTLE() } else { SURFACE() }, INK())
+    };
+    if primary && hov {
+        ui.painter().add(shadow(12, 40).as_shape(r, CornerRadius::same(12)));
+    }
+    ui.painter().rect_filled(r, 12.0, fill);
+    if !primary {
+        ui.painter().rect_stroke(r, 12.0, Stroke::new(1.0, if hov { ACCENT } else { BORDER() }), StrokeKind::Inside);
+    }
+    draw_icon(ui.painter(), pos2(r.left() + 22.0, r.center().y), icon, fg);
+    ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, label, font, fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A small outlined chip with a line icon (top-bar entries in the Gallery / Outcomes iterations).
+fn chip_button(ui: &mut Ui, label: &str, icon: &str) -> egui::Response {
+    let font = FontId::proportional(13.0);
+    let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), INK());
+    let w = g.size().x + 42.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let hov = resp.hovered();
+    ui.painter().rect_filled(r, 9.0, if hov { SUBTLE() } else { SURFACE() });
+    ui.painter().rect_stroke(r, 9.0, Stroke::new(1.0, if hov { ACCENT } else { BORDER() }), StrokeKind::Inside);
+    draw_icon(ui.painter(), pos2(r.left() + 18.0, r.center().y), icon, INK());
+    ui.painter().text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, label, font, INK());
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A quiet text link in the accent colour ("See all in My Stuff").
+fn link_button(ui: &mut Ui, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).size(12.5).color(ACCENT_DARK()))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(6)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The Studio iteration's right-hand rail: continue the current design and a short list of recent
+/// projects, with a link into My Stuff.
+fn jump_back_panel(ui: &mut Ui, current: usize, pname: &str, list: &[SavedProject]) -> Option<HomeAct> {
+    let mut act = None;
+    card(ui, |ui| {
+        ui.label(RichText::new("Jump back in").size(15.0).strong().color(INK()));
+        ui.add_space(10.0);
+        if current > 0 {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::click());
+            let hov = resp.hovered();
+            ui.painter().rect_filled(r, 10.0, if hov { PRESSED() } else { ACCENT_SOFT() });
+            ui.painter().text(pos2(r.left() + 14.0, r.center().y - 9.0), Align2::LEFT_CENTER, "Continue designing", FontId::proportional(13.5), ACCENT_DARK());
+            ui.painter().text(pos2(r.left() + 14.0, r.center().y + 10.0), Align2::LEFT_CENTER, format!("{}  ·  {current} layer(s)", ellipsize(pname, 20)), FontId::proportional(11.5), MUTED());
+            ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, "Open  →", FontId::proportional(13.0), ACCENT_DARK());
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                act = Some(HomeAct::Canvas);
+            }
+            ui.add_space(12.0);
+        }
+        if list.is_empty() {
+            if current == 0 {
+                ui.label(RichText::new("Projects you save show up here, ready to reopen.").size(12.5).color(MUTED()));
+            }
+        } else {
+            for sp in list.iter().take(4) {
+                if recent_row(ui, sp).clicked() {
+                    act = Some(HomeAct::Open(sp.path.clone()));
+                }
+            }
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if link_button(ui, "See all in My Stuff").clicked() {
+                    act = Some(HomeAct::MyStuff);
+                }
+            });
+        }
+    });
+    act
+}
+
+/// A compact recent-project row: type icon, name and when it was last saved.
+fn recent_row(ui: &mut Ui, sp: &SavedProject) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 9.0, SUBTLE());
+    }
+    let disc = Rect::from_center_size(r.left_center() + vec2(23.0, 0.0), vec2(34.0, 34.0));
+    ui.painter().rect_filled(disc, 9.0, ACCENT_SOFT());
+    draw_template_icon(ui.painter(), disc.shrink(8.0), type_icon(sp.kind), ACCENT_DARK());
+    ui.painter().text(pos2(disc.right() + 12.0, r.center().y - 8.0), Align2::LEFT_CENTER, ellipsize(&sp.name, 22), FontId::proportional(13.5), INK());
+    ui.painter().text(pos2(disc.right() + 12.0, r.center().y + 9.0), Align2::LEFT_CENTER, format!("{}  ·  {}", sp.kind.label(), ago(sp.modified)), FontId::proportional(11.0), MUTED());
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The "continue designing" tile used in the gallery/outcomes grids: an accent-framed card with a
+/// resume glyph in place of a thumbnail.
+fn continue_tile(ui: &mut Ui, pname: &str, current: usize) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(170.0, 196.0), Sense::click());
+    let hov = resp.hovered();
+    if hov {
+        ui.painter().add(shadow(12, 22).as_shape(r, CornerRadius::same(12)));
+    }
+    ui.painter().rect_filled(r, 12.0, ACCENT_SOFT());
+    ui.painter().rect_stroke(r, 12.0, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+    let pic = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(154.0, 140.0));
+    ui.painter().rect_filled(pic, 8.0, SURFACE());
+    let c = pic.center();
+    ui.painter().circle_filled(c, 26.0, ACCENT);
+    ui.painter().add(Shape::convex_polygon(vec![c + vec2(-7.0, -11.0), c + vec2(13.0, 0.0), c + vec2(-7.0, 11.0)], Color32::WHITE, Stroke::NONE));
+    ui.painter().text(pos2(r.left() + 10.0, pic.bottom() + 14.0), Align2::LEFT_CENTER, "Continue designing", FontId::proportional(13.0), ACCENT_DARK());
+    ui.painter().text(pos2(r.left() + 10.0, pic.bottom() + 32.0), Align2::LEFT_CENTER, format!("{}  ·  {current} layer(s)", ellipsize(pname, 13)), FontId::proportional(11.0), MUTED());
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A dashed "new project" tile that closes the gallery grid.
+fn new_tile(ui: &mut Ui) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(170.0, 196.0), Sense::click());
+    let hov = resp.hovered();
+    ui.painter().rect_filled(r, 12.0, if hov { SUBTLE() } else { Color32::TRANSPARENT });
+    let col = if hov { ACCENT } else { MUTED() };
+    ui.painter().rect_stroke(r, 12.0, Stroke::new(1.4, if hov { ACCENT } else { BORDER() }), StrokeKind::Inside);
+    let c = r.center() - vec2(0.0, 12.0);
+    ui.painter().circle_stroke(c, 20.0, Stroke::new(1.8, col));
+    let s = Stroke::new(1.8, col);
+    ui.painter().line_segment([c - vec2(8.0, 0.0), c + vec2(8.0, 0.0)], s);
+    ui.painter().line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], s);
+    ui.painter().text(pos2(r.center().x, c.y + 42.0), Align2::CENTER_CENTER, "New project", FontId::proportional(13.0), if hov { ACCENT_DARK() } else { MUTED() });
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Empty state for the gallery iteration when there is nothing to show yet.
+fn gallery_empty(ui: &mut Ui, act: &mut Option<HomeAct>) {
+    ui.add_space(30.0);
+    ui.vertical_centered(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(66.0, 66.0), Sense::hover());
+        ui.painter().rect_stroke(r, 14.0, Stroke::new(1.4, BORDER()), StrokeKind::Inside);
+        let c = r.center();
+        let s = Stroke::new(2.2, MUTED());
+        ui.painter().line_segment([c - vec2(13.0, 0.0), c + vec2(13.0, 0.0)], s);
+        ui.painter().line_segment([c - vec2(0.0, 13.0), c + vec2(0.0, 13.0)], s);
+        ui.add_space(14.0);
+        ui.label(RichText::new("No projects yet").size(16.0).strong().color(INK()));
+        ui.label(RichText::new("Start a blank canvas or browse project types to begin.").color(MUTED()));
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            if primary_button(ui, "Blank canvas").clicked() {
+                *act = Some(HomeAct::Blank);
+            }
+            if secondary_button(ui, "Project types").clicked() {
+                *act = Some(HomeAct::Picker(None));
+            }
+        });
+    });
+}
+
+/// A one-line description of a project type for the Outcomes grid.
+fn outcome_blurb(t: ProjectType) -> &'static str {
+    match t {
+        ProjectType::VinylDecal => "Decals and labels for bottles, laptops and walls.",
+        ProjectType::IronOn => "Heat-transfer designs for shirts and totes.",
+        ProjectType::Card => "Folded cards with the score lines set up for you.",
+        ProjectType::CardstockCutout => "Tags, letters and shapes cut from cardstock.",
+        ProjectType::Stickers => "Print-then-cut sticker sheets.",
+        ProjectType::Engrave => "Engrave metal, acrylic and leather blanks.",
+        ProjectType::IronOnAccessories => "Iron-on for hats, bags and curved items.",
+        ProjectType::Dtf => "Full-colour DTF transfers from your own art.",
+        ProjectType::Blank => "Start from an empty mat.",
+    }
+}
+
+/// An outcome tile in the Outcomes iteration: icon, project-type name and a short line, opening the
+/// picker already on that type.
+fn outcome_card(ui: &mut Ui, t: ProjectType, w: f32, h: f32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    let hov = resp.hovered();
+    if hov {
+        ui.painter().add(shadow(12, 22).as_shape(r, CornerRadius::same(13)));
+    }
+    ui.painter().rect_filled(r, 13.0, SURFACE());
+    ui.painter().rect_stroke(r, 13.0, Stroke::new(if hov { 1.6 } else { 1.0 }, if hov { ACCENT } else { BORDER() }), StrokeKind::Inside);
+    let disc = Rect::from_min_size(r.min + vec2(16.0, 16.0), vec2(40.0, 40.0));
+    ui.painter().rect_filled(disc, 11.0, ACCENT_SOFT());
+    draw_template_icon(ui.painter(), disc.shrink(9.0), type_icon(t), ACCENT_DARK());
+    ui.painter().text(pos2(r.left() + 16.0, r.top() + 72.0), Align2::LEFT_TOP, t.label(), FontId::proportional(14.5), INK());
+    let g = ui.painter().layout(outcome_blurb(t).to_string(), FontId::proportional(11.5), MUTED(), w - 32.0);
+    ui.painter().galley(pos2(r.left() + 16.0, r.top() + 94.0), g, MUTED());
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A quick-start row in the Console iteration: icon disc, title, one-line hint and a chevron.
+fn quick_row(ui: &mut Ui, title: &str, sub: &str, icon: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 10.0, SUBTLE());
+    }
+    let disc = Rect::from_center_size(r.left_center() + vec2(24.0, 0.0), vec2(36.0, 36.0));
+    ui.painter().rect_filled(disc, 10.0, ACCENT_SOFT());
+    draw_icon(ui.painter(), disc.center(), icon, ACCENT_DARK());
+    ui.painter().text(pos2(disc.right() + 12.0, r.center().y - 9.0), Align2::LEFT_CENTER, title, FontId::proportional(13.5), INK());
+    ui.painter().text(pos2(disc.right() + 12.0, r.center().y + 9.0), Align2::LEFT_CENTER, sub, FontId::proportional(11.0), MUTED());
+    ui.painter().text(pos2(r.right() - 14.0, r.center().y), Align2::RIGHT_CENTER, "›", FontId::proportional(20.0), MUTED());
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The machine-status pill in the Console header (click to open the machine panel).
+fn machine_pill(ui: &mut Ui, connected: &Option<String>, connecting: bool) -> egui::Response {
+    let (dot, txt) = match (connected, connecting) {
+        (Some(n), _) => (Color32::from_rgb(0x34, 0xd3, 0x99), n.clone()),
+        (None, true) => (Color32::from_rgb(0xf0, 0xb4, 0x29), "Connecting…".to_string()),
+        (None, false) => (Color32::from_rgb(0xf0, 0x6b, 0x6b), "Not connected".to_string()),
+    };
+    let font = FontId::proportional(12.5);
+    let g = ui.painter().layout_no_wrap(txt.clone(), font.clone(), INK());
+    let w = g.size().x + 40.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
+    let hov = resp.hovered();
+    ui.painter().rect_filled(r, 15.0, if hov { SUBTLE() } else { SURFACE() });
+    ui.painter().rect_stroke(r, 15.0, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+    ui.painter().circle_filled(pos2(r.left() + 16.0, r.center().y), 4.5, dot);
+    ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::LEFT_CENTER, txt, font, INK());
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The machine card in the Console left column: connection state plus a connect / open action.
+fn machine_card(ui: &mut Ui, connected: &Option<String>, connecting: bool) -> Option<HomeAct> {
+    let mut act = None;
+    card(ui, |ui| {
+        ui.label(RichText::new("Machine").size(14.0).strong().color(INK()));
+        ui.add_space(8.0);
+        let (dot, title) = match (connected, connecting) {
+            (Some(n), _) => (Color32::from_rgb(0x34, 0xd3, 0x99), n.clone()),
+            (None, true) => (Color32::from_rgb(0xf0, 0xb4, 0x29), "Connecting…".to_string()),
+            (None, false) => (Color32::from_rgb(0xf0, 0x6b, 0x6b), "Not connected".to_string()),
+        };
+        ui.horizontal(|ui| {
+            let (d, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+            ui.painter().circle_filled(d.center(), 5.0, dot);
+            ui.label(RichText::new(title).size(13.0).color(INK()));
+        });
+        ui.add_space(4.0);
+        ui.label(RichText::new("Connect over USB to cut, draw and engrave.").size(11.5).color(MUTED()));
+        ui.add_space(10.0);
+        if connected.is_some() {
+            if secondary_button(ui, "Open machine panel").clicked() {
+                act = Some(HomeAct::OpenMachine);
+            }
+        } else if primary_button(ui, "Connect machine").clicked() {
+            act = Some(HomeAct::Connect);
+        }
+    });
+    act
 }
