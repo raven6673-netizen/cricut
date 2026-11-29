@@ -969,11 +969,18 @@ pub enum Event {
 pub struct MachineHandle {
     pub tx: Sender<Request>,
     pub rx: Receiver<Event>,
+    /// Set by the UI to interrupt an in-progress cut. The worker is single-threaded and blocks in
+    /// the cut loop, so a `Stop` sent through the request queue can't be read until the job ends;
+    /// this flag is checked between commands so the Stop button aborts the running cut immediately.
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub fn spawn(ctx: egui::Context) -> MachineHandle {
+    use std::sync::atomic::Ordering;
     let (req_tx, req_rx) = channel::<Request>();
     let (ev_tx, ev_rx) = channel::<Event>();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_worker = stop.clone();
     std::thread::spawn(move || {
         let send = |e: Event| {
             let _ = ev_tx.send(e);
@@ -1038,6 +1045,8 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                     }
                 }
                 Request::Cut { records, setup, unload_after } => {
+                    // Clear any stale Stop from a previous job so this one starts live.
+                    stop_worker.store(false, Ordering::Relaxed);
                     let Some(p) = port.as_mut() else {
                         send(Event::Log("Not connected — press Connect first, then cut.".into()));
                         send(Event::CutDone { ok: false });
@@ -1124,6 +1133,15 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                         let deadline = Instant::now() + Duration::from_secs(90);
                         let mut waited = false;
                         loop {
+                            // Stop button: checked before every (re)send so it interrupts the cut
+                            // immediately, including during a long buffer-full wait. Tell the machine
+                            // to abort (0x68) so the carriage halts, not just the host stream.
+                            if stop_worker.load(Ordering::Relaxed) {
+                                let _ = p.write_all(&framed(&[Cmd::AbortCutting.code()], key.as_ref()));
+                                let _ = read_reply(p.as_mut(), key.as_ref(), Duration::from_secs(5));
+                                stopped = Some("Stopped by the Stop button — sent Stop cutting (0x68) to the machine.".into());
+                                break 'job;
+                            }
                             if let Err(e) = p.write_all(&frame) {
                                 disconnect = Some(format!("Write failed during cut: {e}"));
                                 break 'job;
@@ -1325,7 +1343,7 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
             }
         }
     });
-    MachineHandle { tx: req_tx, rx: ev_rx }
+    MachineHandle { tx: req_tx, rx: ev_rx, stop }
 }
 
 #[cfg(target_os = "linux")]
