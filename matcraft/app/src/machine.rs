@@ -1604,7 +1604,7 @@ impl OpProfile {
             // wire capture against a blade cut. SetMachineState byte1 0x89 / selector 0x02 (DRAW
             // case 0x5a764), home with F0 02, and SKIP the EA tool-detect (DS does not detect the
             // pen; sending EA seats the clamp-B housing). Those three together route to clamp A.
-            Draw | Guide => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: false, expect_tool: None, home_selector: 0x02, detect_tool: false, verified: false },
+            Draw | Guide => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: false, expect_tool: None, home_selector: 0x02, detect_tool: false, verified: true },
             // Scoring wheel (clamp B): byte1 0x88; selector 3; flags 0x03; detect 0x04. (The scoring
             // STYLUS would be clamp A like the pen; we map Score to the wheel.)
             Score => OpProfile { state_byte1: 0x88, selector: 0x03, tool_flags: 0x03, engrave_speed: false, expect_tool: Some(0x04), home_selector: 0x08, detect_tool: true, verified: false },
@@ -2087,7 +2087,7 @@ mod tests {
         // selector 0x02, flags 0x02. (Not the cut's clamp-B 0x08 / selector 0.)
         let draw = OpProfile::for_op(Operation::Draw);
         assert_eq!((draw.state_byte1, draw.selector, draw.tool_flags), (0x89, 0x02, 0x02));
-        assert!(!draw.verified);
+        assert!(draw.verified); // pen Draw on clamp A is hardware-verified
         // Clamp-A prep (from the live capture diff): pen homes with F0 02 and skips the EA detect.
         assert_eq!((draw.home_selector, draw.detect_tool), (0x02, false));
         // Clamp-B cut homes with F0 08 and runs EA.
