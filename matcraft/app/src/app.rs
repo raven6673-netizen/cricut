@@ -815,6 +815,9 @@ pub struct App {
     my_stuff: Option<Vec<SavedProject>>,
     home_search: String,
     autoconnect_tried: bool,
+    /// A background connect is in flight (item A1): suppresses duplicate auto-connect attempts until
+    /// the worker reports Connected or Disconnected.
+    connecting: bool,
 }
 
 /// Set the look for the current theme (light or dark). Called at start and when the theme changes.
@@ -970,12 +973,17 @@ impl App {
             my_stuff: None,
             home_search: String::new(),
             autoconnect_tried: false,
+            connecting: false,
         };
-        app.add_sample();
-        app.selection = vec![1];
-        // the original opens on its home page; the canvas options of the command line start on the canvas
+        // The original opens on its home page; the canvas options of the command line start on the
+        // canvas. A normal launch now starts with a BLANK canvas (item A2) — no sample content — so
+        // the home page's "Continue designing" only shows a real project. The sample is kept for the
+        // command-line canvas/screenshot flags, which rely on having something on the mat.
         let canvas_flags = ["--select", "--edit", "--drawer", "--upload", "--canvas", "--compare", "--make", "--engrave-sample", "--machine"];
-        if !std::env::args().any(|a| canvas_flags.contains(&a.as_str())) {
+        if std::env::args().any(|a| canvas_flags.contains(&a.as_str())) {
+            app.add_sample();
+            app.selection = vec![1];
+        } else {
             app.screen = Screen::Home;
         }
         app
@@ -1223,8 +1231,12 @@ impl App {
         self.redo.clear();
     }
 
+    /// The colour a newly added shape or text starts at. New designs are single-colour black (item
+    /// A3): the machine cuts the same whatever the on-screen colour, and black keeps a fresh design
+    /// to one layer colour unless the person picks a colour themselves. Loaded images keep their own
+    /// colours (they never go through here), and the shapes-drawer thumbnails stay multi-coloured.
     fn next_color(&self) -> Color32 {
-        PALETTE[self.items.len() % PALETTE.len()]
+        Color32::BLACK
     }
 
     fn push_and_select(&mut self, it: Item) {
@@ -2317,6 +2329,7 @@ impl App {
                 Event::Connected(n) => {
                     self.log_machine(format!("Connected to {n}."));
                     self.connected = Some(n);
+                    self.connecting = false;
                     // Read the machine's pressure calibration so grams map to stable counts.
                     let _ = self.machine.tx.send(Request::ReadCalibration);
                 }
@@ -2326,6 +2339,7 @@ impl App {
                 Event::Disconnected(why) => {
                     self.log_machine(why);
                     self.connected = None;
+                    self.connecting = false;
                 }
                 Event::Reply { cmd, status, .. } => self.last_status = Some((cmd, status)),
                 Event::CutDone { ok } => {
@@ -2374,6 +2388,32 @@ impl App {
             self.log.push("The device wrapping key should be 64 hex characters; connecting without an encrypted session.".into());
         }
         self.save_settings();
+        self.connecting = true;
+        let _ = self.machine.tx.send(Request::Connect { link, key: None, kwrap });
+    }
+
+    /// Start a machine connection in the background when the person enters the canvas (item A1),
+    /// using the locally-derived device wrapping key — no manual Connect click. Non-blocking: if
+    /// there is no machine, the port is busy, or Design Space holds it, the worker surfaces the
+    /// error in the header's connection status and the machine log; the canvas never waits on it.
+    fn auto_connect(&mut self) {
+        if self.connected.is_some() || self.connecting || self.settings.link == LinkKind::Demo {
+            return;
+        }
+        // Prefer a key the person already saved; otherwise derive it from the local Design Space
+        // profile, the same path as Settings → Encryption → "Import from Design Space profile".
+        let kwrap = machine::parse_key(&self.settings.key_hex).or_else(|| {
+            let serial = machine::find_usb_machines().into_iter().find_map(|m| (!m.serial.is_empty()).then_some(m.serial));
+            kwrap::derive_kwrap_from_local(serial.as_deref().map(str::as_bytes)).ok()
+        });
+        let link = match self.settings.link {
+            LinkKind::Bluetooth => Link::Rfcomm { mac: self.settings.mac.clone(), channel: self.settings.channel },
+            LinkKind::Usb => Link::Usb { port: self.settings.usb_port.clone() },
+            LinkKind::Device => Link::Device { path: self.settings.device_path.clone() },
+            LinkKind::Demo => return,
+        };
+        self.log_machine("Connecting to the machine in the background…".into());
+        self.connecting = true;
         let _ = self.machine.tx.send(Request::Connect { link, key: None, kwrap });
     }
 
@@ -3109,9 +3149,10 @@ impl App {
                         if header_button(ui, "Settings").clicked() {
                             self.show_settings = !self.show_settings;
                         }
-                        let (dot, txt) = match &self.connected {
-                            Some(n) => (Color32::from_rgb(0x34, 0xd3, 0x99), n.to_string()),
-                            None => (Color32::from_rgb(0xf0, 0x6b, 0x6b), "Machine not connected".to_string()),
+                        let (dot, txt) = match (&self.connected, self.connecting) {
+                            (Some(n), _) => (Color32::from_rgb(0x34, 0xd3, 0x99), n.to_string()),
+                            (None, true) => (Color32::from_rgb(0xf0, 0xb4, 0x29), "Connecting…".to_string()),
+                            (None, false) => (Color32::from_rgb(0xf0, 0x6b, 0x6b), "Machine not connected".to_string()),
                         };
                         let resp = header_button(ui, &format!("     {txt}"));
                         ui.painter().circle_filled(resp.rect.left_center() + vec2(15.0, 0.0), 4.5, dot);

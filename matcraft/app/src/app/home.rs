@@ -189,6 +189,7 @@ impl App {
             self.material = i;
         }
         self.status.clear();
+        self.auto_connect();
     }
 
     /// An engrave project with a filled heart, an outlined plate and engraved text (used by
@@ -257,6 +258,7 @@ impl App {
         self.selection.clear();
         self.screen = Screen::Design;
         self.last_saved_json = self.project_json();
+        self.auto_connect();
         Ok(())
     }
 
@@ -314,6 +316,7 @@ impl App {
                 }
                 if nav(ui, "Canvas", false) {
                     self.screen = Screen::Design;
+                    self.auto_connect();
                 }
                 ui.add_space(8.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -495,6 +498,7 @@ impl App {
                 });
                 if go_canvas {
                     self.screen = Screen::Design;
+                    self.auto_connect();
                 }
                 if see_all {
                     self.screen = Screen::MyStuff;
