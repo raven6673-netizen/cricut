@@ -1581,13 +1581,13 @@ impl OpProfile {
         match op {
             // Drag-blade cut and print-then-cut: the verified path.
             Cut | Print => OpProfile::drag_cut(),
-            // Pen draw: the pen sits in clamp A (the accessory clamp), not clamp B like the blade.
-            // On the real Maker, byte1 0x09 / selector 0 still drove clamp B. The only confirmed
-            // clamp-A tool is the scoring stylus, whose full SetMachineState is `30 89 .. 03` (byte1
-            // 0x89 = raw_state 1 + path-mode bit, selector 0x03). The pen is the other clamp-A
-            // accessory, so mirror that machine-state to drive clamp A. DERIVED (selector 0x03 is the
-            // scoring pressure group; pen force is light, so tune pressure after the clamp is right).
-            Draw | Guide => OpProfile { state_byte1: 0x89, selector: 0x03, tool_flags: 0x02, engrave_speed: false, expect_tool: None, verified: false },
+            // Pen draw: the DRAW art-type (2) dispatches to case 0x5a764 (confirmed by reading the
+            // art-type jump table at 0x5a800 from the PE): raw_state 1 + mode-default 1 → byte1 0x89,
+            // selector 0x02, internal head enum 0 (clamp A). These are the real DS SetMachineState
+            // bytes for a pen. NOTE: the clamp (head) enum does NOT appear to travel in 0x30 — the
+            // firmware may select clamp A from device+0x158 (=2 for the pen/stylus, 0/1 for the
+            // blade), still being traced — so this may drive clamp B until that selector is found.
+            Draw | Guide => OpProfile { state_byte1: 0x89, selector: 0x02, tool_flags: 0x02, engrave_speed: false, expect_tool: None, verified: false },
             // Scoring wheel: raw_state 0 + mode bit → byte1 0x88; selector 3; flags 0x03; detect 0x04.
             Score => OpProfile { state_byte1: 0x88, selector: 0x03, tool_flags: 0x03, engrave_speed: false, expect_tool: Some(0x04), verified: false },
             // Engraving tip: raw_state 1 + mode bit → 0x89; selector 2 (unresolved); flags 0x02;
@@ -2065,10 +2065,10 @@ mod tests {
         let cut = OpProfile::for_op(Operation::Cut);
         assert_eq!((cut.state_byte1, cut.selector, cut.tool_flags, cut.engrave_speed), (0x08, 0x00, 0x02, false));
         assert!(cut.verified);
-        // Pen draw drives clamp A — mirror the confirmed clamp-A scoring stylus (`30 89 .. 03`):
-        // byte1 0x89, selector 0x03, flags 0x02. (Not the cut's clamp-B 0x08 / selector 0.)
+        // Pen draw = DS DRAW case 0x5a764 (art-type jump table, read from the PE): byte1 0x89,
+        // selector 0x02, flags 0x02. (Not the cut's clamp-B 0x08 / selector 0.)
         let draw = OpProfile::for_op(Operation::Draw);
-        assert_eq!((draw.state_byte1, draw.selector, draw.tool_flags), (0x89, 0x03, 0x02));
+        assert_eq!((draw.state_byte1, draw.selector, draw.tool_flags), (0x89, 0x02, 0x02));
         assert!(!draw.verified);
         // Scoring wheel: 0x88 / selector 3 / flags 0x03 / detect 0x04.
         let score = OpProfile::for_op(Operation::Score);
