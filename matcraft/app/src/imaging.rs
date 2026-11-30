@@ -201,8 +201,9 @@ pub fn vectorize_layers(p: &Picture, m: &[bool]) -> Result<Vec<([u8; 3], Vec<Con
     }
     // Background removed → transparent, so VTracer keys it out instead of tracing it.
     let img = vtracer::ColorImage { pixels: cleaned_rgba(p, m), width: p.w, height: p.h };
-    // Spline fit (the Config default), with a little speckle filtering for clean cut paths.
-    let config = vtracer::Config { filter_speckle: 4, color_precision: 6, ..Default::default() };
+    // Spline fit (the Config default). Keep `filter_speckle` low so fine detail survives — small
+    // letter counters, the shark's teeth gaps, and tiny badge lettering — without raising noise.
+    let config = vtracer::Config { filter_speckle: 2, color_precision: 6, ..Default::default() };
     let svg = vtracer::convert(img, config).map_err(|e| format!("vectorising failed: {e}"))?.to_string();
     // VTracer emits a separate path per region, so anti-aliasing and compression leave many
     // near-identical colours. Merge colours that are close so a 2-colour logo gives 2 cut layers.
