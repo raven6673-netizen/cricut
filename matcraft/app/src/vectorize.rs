@@ -39,16 +39,23 @@ pub fn vectorize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> Vec<([u8; 3]
     let (rgba2, keep2, w2, h2) = if up == 2 { upscale(rgba, keep, w, h, 2) } else { (rgba.to_vec(), keep.to_vec(), w, h) };
     let inv = 1.0 / up as f32;
 
-    let (palette, labels) = quantize(&rgba2, w2, h2, &keep2);
+    let bg = background_color(&rgba2, w2, h2);
+    let (palette, labels) = quantize(&rgba2, w2, h2, &keep2, bg);
     if palette.is_empty() {
         return Vec::new();
     }
     let loops = trace_components(&labels, w2, h2, palette.len());
+    let bg_alpha = [0, w2 - 1, w2 * (h2 - 1), w2 * h2 - 1]
+        .iter()
+        .map(|&i| rgba2[i * 4 + 3] as f64)
+        .sum::<f64>() / 4.0;
+    let bg = premultiplied(bg, bg_alpha);
     let mut out: Vec<([u8; 3], Vec<Contour>)> = Vec::new();
     for (ci, color) in palette.iter().enumerate() {
         let mut contours: Vec<Contour> = Vec::new();
         for lp in &loops[ci] {
-            if let Some((start, segs)) = fit_loop(&lp.pts) {
+            let pts = refine_loop(&lp.pts, &rgba2, &labels, w2, ci as i32, *color, bg);
+            if let Some((start, segs)) = fit_loop(&pts) {
                 let mut c = segments_to_contour(start, &segs);
                 if up != 1 {
                     for p in c.iter_mut() {
@@ -89,7 +96,7 @@ fn upscale(rgba: &[u8], keep: &[bool], w: usize, h: usize, f: usize) -> (Vec<u8>
 
 const MERGE_DIST2: i64 = 96 * 96; // merge palette colours within this RGB distance
 
-fn quantize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> (Vec<[u8; 3]>, Vec<i32>) {
+fn quantize(rgba: &[u8], w: usize, h: usize, keep: &[bool], bg: [u8; 3]) -> (Vec<[u8; 3]>, Vec<i32>) {
     // Coarse 5-bit-per-channel histogram of the foreground.
     let mut hist: std::collections::HashMap<u16, (u64, u64, u64, u64)> = std::collections::HashMap::new();
     for i in 0..(w * h) {
@@ -148,8 +155,6 @@ fn quantize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> (Vec<[u8; 3]>, Ve
     // Background colour (corner average), so an anti-aliased edge pixel closer to the background
     // than to any ink colour reads as background rather than thickening the ink. Without this, the
     // 1–2px halo round every stroke closes small letter counters and swallows thin features.
-    let bg = background_color(rgba, w, h);
-
     // Label each foreground pixel with its nearest palette colour, unless the background is nearer.
     let mut labels = vec![-1i32; w * h];
     for i in 0..(w * h) {
@@ -299,8 +304,7 @@ fn walk_loop(
     w: usize,
     h: usize,
 ) -> Option<Loop> {
-    let mut xs: Vec<i32> = Vec::new();
-    let mut ys: Vec<i32> = Vec::new();
+    let mut pts = Vec::new();
     let mut current = start_edge;
     loop {
         used[current] = true;
@@ -310,8 +314,7 @@ fn walk_loop(
         let fy = from / vw as i32;
         let tx = to % vw as i32;
         let ty = to / vw as i32;
-        xs.push(fx);
-        ys.push(fy);
+        pts.push((fx, fy));
         let dx = tx - fx;
         let dy = ty - fy;
         match pick_next(to, dx, dy, comp, edge_to, edge_comp, edge_next, head, used, vw, w, h) {
@@ -319,27 +322,92 @@ fn walk_loop(
             None => break,
         }
     }
-    if xs.len() < 3 {
-        return None;
-    }
-    // Drop vertices in the middle of a straight run (the walk steps one pixel at a time).
-    let n = xs.len();
-    let mut pts: Vec<(i32, i32)> = Vec::new();
-    for i in 0..n {
-        let p = (i + n - 1) % n;
-        let q = (i + 1) % n;
-        let ax = xs[i] - xs[p];
-        let ay = ys[i] - ys[p];
-        let bx = xs[q] - xs[i];
-        let by = ys[q] - ys[i];
-        if ax * by - ay * bx != 0 {
-            pts.push((xs[i], ys[i]));
+    // Keep unit edges so refinement can sample the two pixels across each crack.
+    (pts.len() >= 3).then_some(Loop { pts })
+}
+
+fn premultiplied(rgb: [u8; 3], alpha: f64) -> [f64; 4] {
+    let a = alpha / 255.0;
+    [rgb[0] as f64 * a, rgb[1] as f64 * a, rgb[2] as f64 * a, alpha]
+}
+
+/// Interpolate the half-coverage crossing between the pixel centres on each side of a crack.
+/// The segment from background to ink in premultiplied RGBA represents the coverage ramp.
+fn refine_loop(
+    pts: &[(i32, i32)], rgba: &[u8], labels: &[i32], w: usize, label: i32,
+    ink: [u8; 3], bg: [f64; 4],
+) -> Vec<P> {
+    let h = labels.len() / w;
+    let ink = premultiplied(ink, 255.0);
+    let axis: [f64; 4] = std::array::from_fn(|c| ink[c] - bg[c]);
+    let half = axis.iter().map(|v| v * v).sum::<f64>() * 0.5;
+    let score = |i: usize| {
+        let p = &rgba[i * 4..i * 4 + 4];
+        let p = premultiplied([p[0], p[1], p[2]], p[3] as f64);
+        (0..4).map(|c| (p[c] - bg[c]) * axis[c]).sum::<f64>() - half
+    };
+    let index = |x: i32, y: i32| {
+        (x >= 0 && y >= 0 && x < w as i32 && y < h as i32)
+            .then(|| y as usize * w + x as usize)
+    };
+    let n = pts.len();
+    let shifts: Vec<P> = (0..n).map(|i| {
+        let (x, y) = pts[i];
+        let (qx, qy) = pts[(i + 1) % n];
+        let (dx, dy) = (qx - x, qy - y);
+        let (x, y) = (x.min(qx), y.min(qy));
+        // The walk puts ink on the right of each directed edge.
+        let across = if dx != 0 {
+            index(x, y - i32::from(dx < 0)).zip(index(x, y - i32::from(dx > 0)))
+        } else {
+            index(x - i32::from(dy > 0), y).zip(index(x - i32::from(dy < 0), y))
+        };
+        let Some((inside, outside)) = across else { return (0.0, 0.0) };
+        if labels[outside] != -1 {
+            return (0.0, 0.0);
         }
-    }
-    if pts.len() < 3 {
-        return None;
-    }
-    Some(Loop { pts })
+        let (a, b) = (score(inside), score(outside));
+        // A mask can force a crack where the samples do not bracket half coverage.
+        if a < 0.0 || b > 0.0 || a == b {
+            return (0.0, 0.0);
+        }
+        // Stay just inside the pixel centres so opposite cracks cannot collapse onto one centre.
+        let shift = (0.5 - a / (a - b)).clamp(-0.49, 0.49);
+        (-dy as f64 * shift, dx as f64 * shift)
+    }).collect();
+
+    let refined: Vec<P> = (0..n).map(|i| {
+        let (x, y) = pts[i];
+        let point = (x as f64, y as f64);
+        if x == 0 || y == 0 || x == w as i32 || y == h as i32 {
+            return point;
+        }
+        let j = y as usize * w + x as usize;
+        let cells = [labels[j - w - 1], labels[j - w], labels[j - 1], labels[j]];
+        let filled = cells.map(|c| c == label);
+        // Pin colour junctions and diagonal contacts, where two loops can share a vertex.
+        if cells.iter().any(|&c| c >= 0 && c != label)
+            || (filled[0] == filled[3] && filled[1] == filled[2] && filled[0] != filled[1])
+        {
+            return point;
+        }
+        let prev = (i + n - 1) % n;
+        let next = (i + 1) % n;
+        let (ax, ay) = shifts[prev];
+        let (bx, by) = shifts[i];
+        // Average the crossings on a straight run. At turns each edge contributes its normal.
+        let weight = if pts[prev].0 == pts[next].0 || pts[prev].1 == pts[next].1 { 0.5 } else { 1.0 };
+        (point.0 + (ax + bx) * weight, point.1 + (ay + by) * weight)
+    }).collect();
+
+    // Keep variation along a straight run, dropping redundant samples before regularisation.
+    (0..n).filter_map(|i| {
+        let p = refined[i];
+        let a = refined[(i + n - 1) % n];
+        let b = refined[(i + 1) % n];
+        let cross = (p.0 - a.0) * (b.1 - p.1) - (p.1 - a.1) * (b.0 - p.0);
+        (cross.abs() > 1e-9).then_some(p)
+    }).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -394,20 +462,16 @@ enum Seg {
     Cubic(P, P, P), // c1, c2, end
 }
 
-/// Fit a closed lattice loop with Bézier curves. Returns the start point and the segments, or None
+/// Fit a closed boundary loop with Bézier curves. Returns the start point and the segments, or None
 /// if the loop is degenerate.
-fn fit_loop(pts: &[(i32, i32)]) -> Option<(P, Vec<Seg>)> {
+fn fit_loop(pts: &[P]) -> Option<(P, Vec<Seg>)> {
     let n = pts.len();
     if n < 3 {
         return None;
     }
-    let mut px: Vec<f64> = pts.iter().map(|p| p.0 as f64).collect();
-    let mut py: Vec<f64> = pts.iter().map(|p| p.1 as f64).collect();
+    let (mut px, mut py): (Vec<_>, Vec<_>) = pts.iter().copied().unzip();
 
-    // Smooth the staircase before fitting. A lattice vertex only says the boundary passed within
-    // half a pixel of here, so nudging each vertex toward its neighbours — clamped to a 0.75px band
-    // around where the grid put it — invents nothing and turns a staircase into the diagonal it
-    // represents, which the fitter can then fit with a clean curve instead of fitting the stairs.
+    // Smooth residual stair steps before fitting, within a 0.75px band around the refined points.
     regularise_closed(&mut px, &mut py, REGULARISE_BAND, REGULARISE_PASSES);
 
     let mut tolerance = TOLERANCE;
@@ -420,8 +484,7 @@ fn fit_loop(pts: &[(i32, i32)]) -> Option<(P, Vec<Seg>)> {
         return None;
     }
 
-    // If Douglas–Peucker removed nothing, every anchor is a raw lattice vertex and the output is
-    // just straight edges — emit a polygon.
+    // If Douglas–Peucker removed nothing, emit a polygon through the input vertices.
     if anchors.len() == n {
         let mut segs = Vec::new();
         for &a in anchors.iter().skip(1) {
@@ -935,6 +998,26 @@ fn flatten_cubic(out: &mut Contour, p0: P, p1: P, p2: P, p3: P, depth: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refines_cracks_to_half_coverage() {
+        let pts = [(1, 1), (2, 1), (2, 2), (2, 3), (1, 3), (1, 2)];
+        let labels = [-1, -1, -1, -1, 0, -1, -1, 0, -1, -1, -1, -1];
+        let coverage = [0, 0, 0, 0, 204, 102, 0, 204, 102, 0, 0, 0];
+        for transparent in [false, true] {
+            let rgba: Vec<u8> = coverage.iter().flat_map(|&a| {
+                if transparent {
+                    [0, 0, 0, a]
+                } else {
+                    [255 - a, 255 - a, 255 - a, 255]
+                }
+            }).collect();
+            let bg = if transparent { [0.0; 4] } else { [255.0; 4] };
+            let refined = refine_loop(&pts, &rgba, &labels, 3, 0, [0; 3], bg);
+            let right = refined.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+            assert!((right - 2.25).abs() < 1e-9, "right edge at {right}");
+        }
+    }
 
     #[test]
     fn traces_two_colours() {
