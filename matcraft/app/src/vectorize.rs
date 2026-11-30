@@ -19,6 +19,9 @@ const MAX_HANDLE_RATIO: f64 = 1.0;
 const COLLINEAR_EPSILON: f64 = 0.05;
 /// Flattening tolerance when turning fitted curves back into polylines, in px.
 const FLATTEN_TOL: f64 = 0.2;
+/// How far a vertex may travel from where the lattice put it, px (the grid's own uncertainty).
+const REGULARISE_BAND: f64 = 0.75;
+const REGULARISE_PASSES: usize = 3;
 
 type P = (f64, f64);
 
@@ -29,17 +32,30 @@ pub fn vectorize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> Vec<([u8; 3]
     if w == 0 || h == 0 {
         return Vec::new();
     }
-    let (palette, labels) = quantize(rgba, w, h, keep);
+    // Trace small sources at 2x so thin strokes and tiny letter counters have enough pixels to
+    // resolve. The 50%-boundary assignment below keeps the upsampled edges clean, and we divide the
+    // result back so contours stay in the original pixel coordinate system.
+    let up = if w.max(h) < 1000 { 2usize } else { 1 };
+    let (rgba2, keep2, w2, h2) = if up == 2 { upscale(rgba, keep, w, h, 2) } else { (rgba.to_vec(), keep.to_vec(), w, h) };
+    let inv = 1.0 / up as f32;
+
+    let (palette, labels) = quantize(&rgba2, w2, h2, &keep2);
     if palette.is_empty() {
         return Vec::new();
     }
-    let loops = trace_components(&labels, w, h, palette.len());
+    let loops = trace_components(&labels, w2, h2, palette.len());
     let mut out: Vec<([u8; 3], Vec<Contour>)> = Vec::new();
     for (ci, color) in palette.iter().enumerate() {
         let mut contours: Vec<Contour> = Vec::new();
         for lp in &loops[ci] {
             if let Some((start, segs)) = fit_loop(&lp.pts) {
-                contours.push(segments_to_contour(start, &segs));
+                let mut c = segments_to_contour(start, &segs);
+                if up != 1 {
+                    for p in c.iter_mut() {
+                        *p = pos2(p.x * inv, p.y * inv);
+                    }
+                }
+                contours.push(c);
             }
         }
         if !contours.is_empty() {
@@ -47,6 +63,23 @@ pub fn vectorize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> Vec<([u8; 3]
         }
     }
     out
+}
+
+/// Upscale the picture (bilinear, for clean edges) and the keep mask (nearest) by `f`.
+fn upscale(rgba: &[u8], keep: &[bool], w: usize, h: usize, f: usize) -> (Vec<u8>, Vec<bool>, usize, usize) {
+    let img = match image::RgbaImage::from_raw(w as u32, h as u32, rgba.to_vec()) {
+        Some(i) => i,
+        None => return (rgba.to_vec(), keep.to_vec(), w, h),
+    };
+    let (nw, nh) = (w * f, h * f);
+    let r = image::imageops::resize(&img, nw as u32, nh as u32, image::imageops::FilterType::Triangle);
+    let mut k2 = vec![false; nw * nh];
+    for y in 0..nh {
+        for x in 0..nw {
+            k2[y * nw + x] = keep[(y / f) * w + (x / f)];
+        }
+    }
+    (r.into_raw(), k2, nw, nh)
 }
 
 // ---- Colour quantisation ------------------------------------------------------------------
@@ -112,7 +145,12 @@ fn quantize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> (Vec<[u8; 3]>, Ve
     palette.truncate(keep_n.clamp(1, 12));
     let colors: Vec<[u8; 3]> = palette.iter().map(|p| p.0).collect();
 
-    // Label each foreground pixel with its nearest palette colour.
+    // Background colour (corner average), so an anti-aliased edge pixel closer to the background
+    // than to any ink colour reads as background rather than thickening the ink. Without this, the
+    // 1–2px halo round every stroke closes small letter counters and swallows thin features.
+    let bg = background_color(rgba, w, h);
+
+    // Label each foreground pixel with its nearest palette colour, unless the background is nearer.
     let mut labels = vec![-1i32; w * h];
     for i in 0..(w * h) {
         if !keep.get(i).copied().unwrap_or(false) || rgba[i * 4 + 3] < 40 {
@@ -128,9 +166,24 @@ fn quantize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> (Vec<[u8; 3]>, Ve
                 best = k;
             }
         }
+        if dist2(bg, c) < bd {
+            continue; // nearer the background: leave as void so the edge lands at the true boundary
+        }
         labels[i] = best as i32;
     }
     (colors, labels)
+}
+
+fn background_color(rgba: &[u8], w: usize, h: usize) -> [u8; 3] {
+    let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)];
+    let mut acc = [0u32; 3];
+    for (x, y) in corners {
+        let i = (y * w + x) * 4;
+        for c in 0..3 {
+            acc[c] += rgba[i + c] as u32;
+        }
+    }
+    [(acc[0] / 4) as u8, (acc[1] / 4) as u8, (acc[2] / 4) as u8]
 }
 
 fn dist2(a: [u8; 3], b: [u8; 3]) -> i64 {
@@ -348,8 +401,14 @@ fn fit_loop(pts: &[(i32, i32)]) -> Option<(P, Vec<Seg>)> {
     if n < 3 {
         return None;
     }
-    let px: Vec<f64> = pts.iter().map(|p| p.0 as f64).collect();
-    let py: Vec<f64> = pts.iter().map(|p| p.1 as f64).collect();
+    let mut px: Vec<f64> = pts.iter().map(|p| p.0 as f64).collect();
+    let mut py: Vec<f64> = pts.iter().map(|p| p.1 as f64).collect();
+
+    // Smooth the staircase before fitting. A lattice vertex only says the boundary passed within
+    // half a pixel of here, so nudging each vertex toward its neighbours — clamped to a 0.75px band
+    // around where the grid put it — invents nothing and turns a staircase into the diagonal it
+    // represents, which the fitter can then fit with a clean curve instead of fitting the stairs.
+    regularise_closed(&mut px, &mut py, REGULARISE_BAND, REGULARISE_PASSES);
 
     let mut tolerance = TOLERANCE;
     let mut anchors = simplify_closed(&px, &py, tolerance);
@@ -397,6 +456,35 @@ fn fit_loop(pts: &[(i32, i32)]) -> Option<(P, Vec<Seg>)> {
         return None;
     }
     Some(((px[breaks[0].0], py[breaks[0].0]), segs))
+}
+
+/// Laplacian smoothing of a closed polyline, each vertex clamped to within `band` of its original
+/// (lattice) position so no point leaves the half-pixel band the grid actually constrains.
+fn regularise_closed(px: &mut [f64], py: &mut [f64], band: f64, passes: usize) {
+    let n = px.len();
+    if n < 4 || passes == 0 {
+        return;
+    }
+    let ox = px.to_vec();
+    let oy = py.to_vec();
+    for _ in 0..passes {
+        let cx = px.to_vec();
+        let cy = py.to_vec();
+        for i in 0..n {
+            let p = (i + n - 1) % n;
+            let q = (i + 1) % n;
+            let mut nx = cx[i] * 0.5 + cx[p] * 0.25 + cx[q] * 0.25;
+            let mut ny = cy[i] * 0.5 + cy[p] * 0.25 + cy[q] * 0.25;
+            let (dx, dy) = (nx - ox[i], ny - oy[i]);
+            let d = (dx * dx + dy * dy).sqrt();
+            if d > band {
+                nx = ox[i] + dx / d * band;
+                ny = oy[i] + dy / d * band;
+            }
+            px[i] = nx;
+            py[i] = ny;
+        }
+    }
 }
 
 /// Douglas–Peucker on a closed polygon: split at the point farthest from the start, DP each half.
