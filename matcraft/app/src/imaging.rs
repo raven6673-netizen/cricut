@@ -86,10 +86,17 @@ pub fn cleaned_rgba(p: &Picture, m: &[bool]) -> Vec<u8> {
 /// circles) become smooth while real corners (teeth, letter corners) stay crisp. `smooth` scales
 /// both the simplify tolerance and how hard the rounding is.
 pub fn trace(p: &Picture, m: &[bool], smooth: f32) -> Vec<Contour> {
-    let raw = geometry::trace_mask(m, p.w, p.h, smooth.max(0.3));
-    // More `smooth` → more rounding passes (0 leaves the trace polygonal).
-    let iters = (smooth.round() as usize).clamp(1, 3);
-    raw.iter().map(|c| geometry::smooth_contour(c, iters, 0.35)).collect()
+    // Simplify just enough to drop the marching-squares staircase (too little leaves wavy edges,
+    // too much turns curves into flat facets), then round, then prune points on the straight runs.
+    let simp = (smooth * 0.66).max(0.4);
+    let raw = geometry::trace_mask(m, p.w, p.h, simp);
+    let iters = (smooth.round() as usize + 1).clamp(2, 4);
+    raw.iter()
+        .map(|c| {
+            let s = geometry::smooth_contour(c, iters, 0.5);
+            geometry::simplify(&s, 0.15)
+        })
+        .collect()
 }
 
 /// An outline around the whole picture's kept parts, a little outside them (the print-then-cut line).
