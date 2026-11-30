@@ -970,6 +970,41 @@ mod tests {
         }
     }
 
+    /// Dev harness (no-op unless env vars are set): trace a PNG to a colour-separated SVG so the
+    /// output can be eyeballed. Run with:
+    ///   MC_PNG=shots/svg/ref/source-logo.png MC_OUT=shots/svg/ref/out.svg cargo test trace_fixture -- --nocapture
+    #[test]
+    fn trace_fixture() {
+        let (Ok(src), Ok(out)) = (std::env::var("MC_PNG"), std::env::var("MC_OUT")) else { return };
+        let img = image::open(&src).expect("open png").to_rgba8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let rgba = img.into_raw();
+        // Foreground = anything not near the white-ish corner background.
+        let bg = background_color(&rgba, w, h);
+        let keep: Vec<bool> = (0..w * h).map(|i| {
+            let c = [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]];
+            rgba[i * 4 + 3] >= 40 && dist2(bg, c) > 60 * 60
+        }).collect();
+        let layers = vectorize(&rgba, w, h, &keep);
+        let mut s = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\">\n");
+        for (col, cs) in &layers {
+            let d: Vec<String> = cs.iter().filter(|c| c.len() > 1).map(|c| {
+                let mut p = String::new();
+                for (i, pt) in c.iter().enumerate() {
+                    p.push_str(if i == 0 { "M" } else { "L" });
+                    p.push_str(&format!("{:.2} {:.2} ", pt.x, pt.y));
+                }
+                p.push('Z');
+                p
+            }).collect();
+            s.push_str(&format!("<path fill=\"#{:02x}{:02x}{:02x}\" fill-rule=\"evenodd\" d=\"{}\"/>\n", col[0], col[1], col[2], d.join(" ")));
+        }
+        s.push_str("</svg>\n");
+        std::fs::write(&out, s).unwrap();
+        let pts: usize = layers.iter().flat_map(|(_, cs)| cs.iter()).map(|c| c.len()).sum();
+        eprintln!("trace_fixture: {} layers, {} loops, {} pts -> {out}", layers.len(), layers.iter().map(|(_, c)| c.len()).sum::<usize>(), pts);
+    }
+
     #[test]
     fn fits_a_circle_smoothly() {
         // A filled disc should fit with curves and stay round.
