@@ -1594,12 +1594,37 @@ impl App {
                 self.push_and_select(it);
             }
         } else {
+            // VTracer: smooth Bézier splines, with colours separated into their own layers. Falls
+            // back to the plain outline trace if it can't vectorise.
+            match imaging::vectorize_layers(&imp.pic, &imp.mask) {
+                Ok(layers) => {
+                    let multi = layers.len() > 1;
+                    self.next_group += 1;
+                    let g = self.next_group;
+                    let start = self.items.len();
+                    for (color, contours) in &layers {
+                        let world: Vec<Contour> = contours.iter().map(|c| c.iter().map(|p| place + p.to_vec2() * scale).collect()).collect();
+                        if let Some(mut it) = Item::from_world(&imp.name, world, *color, Operation::Cut) {
+                            if multi {
+                                it.group = Some(g);
+                            }
+                            self.items.push(it);
+                        }
+                    }
+                    if self.items.len() > start {
+                        self.selection = (start..self.items.len()).collect();
+                        self.status = format!("Traced {} layer(s).", self.items.len() - start);
+                        return;
+                    }
+                }
+                Err(e) => self.status = e,
+            }
+            // Fallback: single-colour outline trace (average of the kept pixels).
             let traced = imaging::trace(&imp.pic, &imp.mask, imp.cleanup.smooth);
             if traced.is_empty() {
                 self.status = "Nothing was left to cut: try another background setting.".into();
                 return;
             }
-            // colour: the average of the kept pixels
             let (mut r, mut g, mut b, mut n) = (0u64, 0u64, 0u64, 0u64);
             for (i, k) in imp.mask.iter().enumerate() {
                 if *k {
