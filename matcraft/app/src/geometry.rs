@@ -1297,6 +1297,77 @@ pub fn simplify(c: &Contour, eps: f32) -> Contour {
     c.iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| *p).collect()
 }
 
+/// Mark which vertices are genuine corners: the turn there is sharper than `corner_dot`
+/// (the cosine of the turn angle — smaller means a sharper turn). Open-polyline endpoints always
+/// count as corners.
+fn corner_flags(pts: &[Pos2], corner_dot: f32, closed: bool) -> Vec<bool> {
+    let n = pts.len();
+    (0..n)
+        .map(|i| {
+            if !closed && (i == 0 || i == n - 1) {
+                return true;
+            }
+            let prev = pts[(i + n - 1) % n];
+            let next = pts[(i + 1) % n];
+            let p = pts[i];
+            let (e0, e1) = (p - prev, next - p);
+            let (l0, l1) = (e0.length(), e1.length());
+            if l0 < 1e-6 || l1 < 1e-6 {
+                return false;
+            }
+            (e0 / l0).dot(e1 / l1) < corner_dot
+        })
+        .collect()
+}
+
+/// Round a contour's gentle bends with corner-preserving Chaikin corner-cutting, leaving vertices
+/// whose turn is sharper than `corner_dot` crisp (teeth, letter corners). `iterations` of 1–3 look
+/// best; each roughly doubles the point count along rounded stretches. Works on open or closed
+/// contours (a closed one is detected by its repeated first/last point).
+pub fn smooth_contour(c: &Contour, iterations: usize, corner_dot: f32) -> Contour {
+    if c.len() < 5 || iterations == 0 {
+        return c.clone();
+    }
+    let closed = c.first().zip(c.last()).map(|(a, b)| (*a - *b).length() < 1e-4).unwrap_or(false);
+    let mut pts: Vec<Pos2> = if closed { c[..c.len() - 1].to_vec() } else { c.clone() };
+    let mut sharp = corner_flags(&pts, corner_dot, closed);
+    for _ in 0..iterations {
+        let n = pts.len();
+        if n < 4 {
+            break;
+        }
+        let mut np: Vec<Pos2> = Vec::with_capacity(n * 2);
+        let mut ns: Vec<bool> = Vec::with_capacity(n * 2);
+        for i in 0..n {
+            let a = pts[i];
+            // For an open contour the final point has no following edge: keep it and stop.
+            if !closed && i == n - 1 {
+                np.push(a);
+                ns.push(true);
+                break;
+            }
+            let b = pts[(i + 1) % n];
+            if sharp[i] {
+                np.push(a); // keep the corner itself
+                ns.push(true);
+                np.push(a.lerp(b, 0.75)); // then cut toward the next vertex
+                ns.push(false);
+            } else {
+                np.push(a.lerp(b, 0.25));
+                ns.push(false);
+                np.push(a.lerp(b, 0.75));
+                ns.push(false);
+            }
+        }
+        pts = np;
+        sharp = ns;
+    }
+    if closed {
+        pts.push(pts[0]);
+    }
+    pts
+}
+
 // ---------------------------------------------------------------- DXF reading
 
 /// Read lines, polylines, circles, arcs and spline control points from a DXF drawing.
@@ -1742,6 +1813,26 @@ mod tests {
         assert_eq!(css_color("rgb(10, 20, 30)"), Some([10, 20, 30]));
         assert_eq!(css_color("blue"), Some([0, 0, 255]));
         assert_eq!(css_color("none"), None);
+    }
+
+    #[test]
+    fn smoothing_rounds_but_keeps_corners() {
+        // A closed square: 90° corners (dot 0 < 0.35) must survive and the box stays put.
+        let sq = vec![pos2(0., 0.), pos2(10., 0.), pos2(10., 10.), pos2(0., 10.), pos2(0., 0.)];
+        let s = smooth_contour(&sq, 2, 0.35);
+        let (min, max) = bounds(s.iter().copied());
+        assert!(near(min.x, 0., 0.2) && near(min.y, 0., 0.2) && near(max.x, 10., 0.2) && near(max.y, 10., 0.2));
+        for corner in [pos2(0., 0.), pos2(10., 0.), pos2(10., 10.), pos2(0., 10.)] {
+            assert!(s.iter().any(|p| (*p - corner).length() < 0.1), "corner {corner:?} lost");
+        }
+        // An octagon (gentle 45° bends, dot 0.707 ≥ 0.35) gets rounded → more points, pulled inside.
+        let oct: Contour = (0..=8).map(|i| {
+            let a = i as f32 / 8.0 * std::f32::consts::TAU;
+            pos2(a.cos(), a.sin())
+        }).collect();
+        let so = smooth_contour(&oct, 2, 0.35);
+        assert!(so.len() > oct.len(), "octagon not subdivided: {}", so.len());
+        assert!(so.iter().all(|p| p.to_vec2().length() < 1.001), "rounding should stay inside the ring");
     }
 
     #[test]

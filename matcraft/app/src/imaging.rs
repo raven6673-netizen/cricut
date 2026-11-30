@@ -81,9 +81,15 @@ pub fn cleaned_rgba(p: &Picture, m: &[bool]) -> Vec<u8> {
     out
 }
 
-/// Outlines of the kept parts, in pixel units.
+/// Outlines of the kept parts, in pixel units. The marching-squares trace is polygonal, so each
+/// outline is rounded with corner-preserving smoothing: gentle bends (shark fins, lettering curves,
+/// circles) become smooth while real corners (teeth, letter corners) stay crisp. `smooth` scales
+/// both the simplify tolerance and how hard the rounding is.
 pub fn trace(p: &Picture, m: &[bool], smooth: f32) -> Vec<Contour> {
-    geometry::trace_mask(m, p.w, p.h, smooth.max(0.3))
+    let raw = geometry::trace_mask(m, p.w, p.h, smooth.max(0.3));
+    // More `smooth` → more rounding passes (0 leaves the trace polygonal).
+    let iters = (smooth.round() as usize).clamp(1, 3);
+    raw.iter().map(|c| geometry::smooth_contour(c, iters, 0.35)).collect()
 }
 
 /// An outline around the whole picture's kept parts, a little outside them (the print-then-cut line).
