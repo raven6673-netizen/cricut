@@ -10,6 +10,7 @@ mod geometry;
 mod kwrap;
 mod machine;
 mod materials;
+mod vectorize;
 
 use std::sync::{Arc, Mutex};
 

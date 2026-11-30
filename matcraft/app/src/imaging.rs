@@ -191,53 +191,21 @@ pub fn kept_colour(p: &Picture, m: &[bool]) -> [u8; 3] {
     }
 }
 
-/// Vectorise a picture into smooth, colour-separated layers with VTracer (visioncortex): the
-/// background (what the mask drops) is made transparent and keyed out, the rest is fitted with
-/// Bézier splines and clustered into colour layers. Returns `(rgb, contours)` groups in **picture
-/// pixels**, ready to scale like [`trace`]. Falls back with an `Err` if nothing traces.
+/// Vectorise a picture into smooth, colour-separated cut layers with the built-in tracer (a Rust
+/// port of Vecline's quantise -> crack-follow -> Schneider Bezier-fit pipeline). The mask picks the
+/// foreground; the background is ignored. Returns `(rgb, contours)` groups in **picture pixels**,
+/// ready to scale like [`trace`]. Errs if nothing traces.
 pub fn vectorize_layers(p: &Picture, m: &[bool]) -> Result<Vec<([u8; 3], Vec<Contour>)>, String> {
     if p.w == 0 || p.h == 0 {
         return Err("empty picture".into());
     }
-    // Background removed → transparent, so VTracer keys it out instead of tracing it.
-    let img = vtracer::ColorImage { pixels: cleaned_rgba(p, m), width: p.w, height: p.h };
-    // Spline fit (the Config default). Keep `filter_speckle` low so fine detail survives — small
-    // letter counters, the shark's teeth gaps, and tiny badge lettering — without raising noise.
-    let config = vtracer::Config { filter_speckle: 2, color_precision: 6, ..Default::default() };
-    let svg = vtracer::convert(img, config).map_err(|e| format!("vectorising failed: {e}"))?.to_string();
-    // VTracer emits a separate path per region, so anti-aliasing and compression leave many
-    // near-identical colours. Merge colours that are close so a 2-colour logo gives 2 cut layers.
-    let layers = merge_similar_layers(geometry::parse_svg_layers(&svg), 96.0);
+    let layers = crate::vectorize::vectorize(&p.rgba, p.w, p.h, m);
     if layers.iter().all(|(_, c)| c.is_empty()) {
         return Err("nothing to vectorise".into());
     }
     Ok(layers)
 }
 
-/// Merge layers whose fill colours are within `max_dist` (RGB Euclidean) into one, keeping the
-/// colour of the heaviest contributor as the representative. Order is preserved by first appearance.
-fn merge_similar_layers(layers: Vec<([u8; 3], Vec<Contour>)>, max_dist: f32) -> Vec<([u8; 3], Vec<Contour>)> {
-    let d2 = |a: [u8; 3], b: [u8; 3]| {
-        let (dr, dg, db) = (a[0] as f32 - b[0] as f32, a[1] as f32 - b[1] as f32, a[2] as f32 - b[2] as f32);
-        dr * dr + dg * dg + db * db
-    };
-    let thresh = max_dist * max_dist;
-    // (representative colour, representative weight, merged contours)
-    let mut groups: Vec<([u8; 3], usize, Vec<Contour>)> = Vec::new();
-    for (color, cs) in layers {
-        let w: usize = cs.iter().map(|c| c.len()).sum();
-        if let Some(g) = groups.iter_mut().find(|g| d2(g.0, color) <= thresh) {
-            if w > g.1 {
-                g.0 = color;
-                g.1 = w;
-            }
-            g.2.extend(cs);
-        } else {
-            groups.push((color, w, cs));
-        }
-    }
-    groups.into_iter().map(|(c, _, cs)| (c, cs)).collect()
-}
 
 /// VTracer a picture into a cut-ready, colour-separated SVG (one `<path>` per colour layer), sized
 /// `width_in` inches wide. The viewBox stays in picture pixels so re-importing rescales correctly.
