@@ -259,176 +259,407 @@ pub fn quad(out: &mut Contour, p0: Pos2, p1: Pos2, p2: Pos2, steps: usize) {
 
 // ---------------------------------------------------------------- SVG reading
 
-/// Parse an SVG path `d` attribute into flattened contours (in SVG user units).
-pub fn parse_path_d(d: &str) -> Vec<Contour> {
-    let mut toks: Vec<Tok> = Vec::new();
-    let b = d.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i] as char;
-        if c.is_ascii_alphabetic() && c != 'e' && c != 'E' {
-            toks.push(Tok::Cmd(c));
-            i += 1;
-        } else if c == '-' || c == '+' || c == '.' || c.is_ascii_digit() {
-            let start = i;
-            i += 1;
-            let mut seen_dot = c == '.';
-            while i < b.len() {
-                let ch = b[i] as char;
-                if ch.is_ascii_digit() {
-                    i += 1;
-                } else if ch == '.' && !seen_dot {
-                    seen_dot = true;
-                    i += 1;
-                } else if (ch == 'e' || ch == 'E') && i + 1 < b.len() {
-                    i += 1;
-                    if b[i] == b'-' || b[i] == b'+' {
-                        i += 1;
-                    }
-                } else {
-                    break;
-                }
-            }
-            if let Ok(v) = d[start..i].parse::<f32>() {
-                toks.push(Tok::Num(v));
-            }
-        } else {
-            i += 1;
+/// Target chord error when flattening curves, in SVG user units. `parse_svg` overrides this with a
+/// value derived from the document scale so the error lands near 0.004 in on the mat.
+const DEFAULT_CURVE_TOL: f32 = 0.2;
+
+/// A 2-D affine transform written as the SVG `matrix(a b c d e f)`:
+/// `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aff {
+    pub a: f32,
+    pub b: f32,
+    pub c: f32,
+    pub d: f32,
+    pub e: f32,
+    pub f: f32,
+}
+
+impl Aff {
+    pub const ID: Aff = Aff { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+
+    pub fn apply(&self, p: Pos2) -> Pos2 {
+        pos2(self.a * p.x + self.c * p.y + self.e, self.b * p.x + self.d * p.y + self.f)
+    }
+
+    /// `self ∘ rhs`: apply `rhs` first, then `self`.
+    pub fn then(&self, rhs: &Aff) -> Aff {
+        Aff {
+            a: self.a * rhs.a + self.c * rhs.b,
+            b: self.b * rhs.a + self.d * rhs.b,
+            c: self.a * rhs.c + self.c * rhs.d,
+            d: self.b * rhs.c + self.d * rhs.d,
+            e: self.a * rhs.e + self.c * rhs.f + self.e,
+            f: self.b * rhs.e + self.d * rhs.f + self.f,
         }
     }
 
+    fn translate(x: f32, y: f32) -> Aff {
+        Aff { e: x, f: y, ..Aff::ID }
+    }
+    fn scale(x: f32, y: f32) -> Aff {
+        Aff { a: x, d: y, ..Aff::ID }
+    }
+    fn rotate_deg(deg: f32) -> Aff {
+        let (s, c) = deg.to_radians().sin_cos();
+        Aff { a: c, b: s, c: -s, d: c, ..Aff::ID }
+    }
+}
+
+/// Parse an SVG `transform` attribute (a list of `matrix/translate/scale/rotate/skewX/skewY`)
+/// into a single affine, applied left-to-right as SVG specifies.
+pub fn parse_transform(s: &str) -> Aff {
+    let mut m = Aff::ID;
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        // read a name
+        while i < b.len() && !(b[i] as char).is_ascii_alphabetic() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < b.len() && (b[i] as char).is_ascii_alphabetic() {
+            i += 1;
+        }
+        if name_start == i {
+            break;
+        }
+        let name = &s[name_start..i];
+        // read the parenthesised argument list
+        while i < b.len() && b[i] != b'(' {
+            i += 1;
+        }
+        if i >= b.len() {
+            break;
+        }
+        let args_start = i + 1;
+        while i < b.len() && b[i] != b')' {
+            i += 1;
+        }
+        let args: Vec<f32> = s[args_start..i.min(s.len())]
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter_map(|t| t.trim().parse().ok())
+            .collect();
+        i += 1; // past ')'
+        let g = |n: usize| args.get(n).copied().unwrap_or(0.0);
+        let op = match name {
+            "matrix" if args.len() >= 6 => Aff { a: g(0), b: g(1), c: g(2), d: g(3), e: g(4), f: g(5) },
+            "translate" => Aff::translate(g(0), *args.get(1).unwrap_or(&0.0)),
+            "scale" => Aff::scale(g(0), *args.get(1).unwrap_or(&g(0))),
+            "rotate" if args.len() >= 3 => {
+                // rotate around (cx, cy)
+                Aff::translate(g(1), g(2)).then(&Aff::rotate_deg(g(0))).then(&Aff::translate(-g(1), -g(2)))
+            }
+            "rotate" => Aff::rotate_deg(g(0)),
+            "skewX" => Aff { c: g(0).to_radians().tan(), ..Aff::ID },
+            "skewY" => Aff { b: g(0).to_radians().tan(), ..Aff::ID },
+            _ => Aff::ID,
+        };
+        m = m.then(&op);
+    }
+    m
+}
+
+/// Flatten a cubic Bézier into `out` (excluding the start point) by adaptive subdivision until the
+/// chord error is within `tol`. Points are in the same space as the control points.
+fn flatten_cubic_tol(out: &mut Contour, p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, tol: f32, depth: u8) {
+    // Error estimate: how far the control points sit off the p0→p3 chord.
+    let d = p3 - p0;
+    let denom = d.x * d.x + d.y * d.y;
+    let off = |p: Pos2| -> f32 {
+        if denom < 1e-12 {
+            (p - p0).length()
+        } else {
+            let t = ((p.x - p0.x) * d.x + (p.y - p0.y) * d.y) / denom;
+            let proj = p0 + d * t;
+            (p - proj).length()
+        }
+    };
+    if depth >= 18 || off(p1).max(off(p2)) <= tol {
+        out.push(p3);
+        return;
+    }
+    // de Casteljau split at t = 0.5
+    let p01 = p0.lerp(p1, 0.5);
+    let p12 = p1.lerp(p2, 0.5);
+    let p23 = p2.lerp(p3, 0.5);
+    let p012 = p01.lerp(p12, 0.5);
+    let p123 = p12.lerp(p23, 0.5);
+    let mid = p012.lerp(p123, 0.5);
+    flatten_cubic_tol(out, p0, p01, p012, mid, tol, depth + 1);
+    flatten_cubic_tol(out, mid, p123, p23, p3, tol, depth + 1);
+}
+
+fn flatten_quad_tol(out: &mut Contour, p0: Pos2, c: Pos2, p2: Pos2, tol: f32) {
+    // Raise to a cubic, then flatten.
+    let c1 = p0 + (c - p0) * (2.0 / 3.0);
+    let c2 = p2 + (c - p2) * (2.0 / 3.0);
+    flatten_cubic_tol(out, p0, c1, c2, p2, tol, 0);
+}
+
+/// One SVG elliptical arc (endpoint form) → a list of cubic Bézier control triples
+/// `(c1, c2, end)`, each ≤90°, in the same (untransformed) space as `p0`/`p1`.
+#[allow(clippy::too_many_arguments)]
+fn arc_to_cubics(p0: Pos2, mut rx: f32, mut ry: f32, x_deg: f32, large: bool, sweep: bool, p1: Pos2) -> Vec<(Pos2, Pos2, Pos2)> {
+    if (p0 - p1).length() < 1e-9 {
+        return Vec::new();
+    }
+    rx = rx.abs();
+    ry = ry.abs();
+    if rx < 1e-9 || ry < 1e-9 {
+        return vec![(p0, p1, p1)]; // degenerate: a straight line
+    }
+    let phi = x_deg.to_radians();
+    let (sp, cp) = phi.sin_cos();
+    let dx = (p0.x - p1.x) / 2.0;
+    let dy = (p0.y - p1.y) / 2.0;
+    let x1p = cp * dx + sp * dy;
+    let y1p = -sp * dx + cp * dy;
+    // Scale radii up if they are too small to span the endpoints.
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+    let num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).max(0.0);
+    let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+    let mut co = if den > 0.0 { (num / den).sqrt() } else { 0.0 };
+    if large == sweep {
+        co = -co;
+    }
+    let cxp = co * rx * y1p / ry;
+    let cyp = -co * ry * x1p / rx;
+    let cx = cp * cxp - sp * cyp + (p0.x + p1.x) / 2.0;
+    let cy = sp * cxp + cp * cyp + (p0.y + p1.y) / 2.0;
+    let ang = |ux: f32, uy: f32, vx: f32, vy: f32| -> f32 {
+        let dot = ux * vx + uy * vy;
+        let len = ((ux * ux + uy * uy) * (vx * vx + vy * vy)).sqrt();
+        let mut a = (dot / len.max(1e-12)).clamp(-1.0, 1.0).acos();
+        if ux * vy - uy * vx < 0.0 {
+            a = -a;
+        }
+        a
+    };
+    let ux = (x1p - cxp) / rx;
+    let uy = (y1p - cyp) / ry;
+    let vx = (-x1p - cxp) / rx;
+    let vy = (-y1p - cyp) / ry;
+    let theta1 = ang(1.0, 0.0, ux, uy);
+    let mut dtheta = ang(ux, uy, vx, vy);
+    if !sweep && dtheta > 0.0 {
+        dtheta -= std::f32::consts::TAU;
+    } else if sweep && dtheta < 0.0 {
+        dtheta += std::f32::consts::TAU;
+    }
+    let segs = (dtheta.abs() / (std::f32::consts::FRAC_PI_2)).ceil().max(1.0) as usize;
+    let delta = dtheta / segs as f32;
+    let t = 4.0 / 3.0 * (delta / 4.0).tan();
+    // Point and tangent of the arc at parameter angle `a`.
+    let ept = |a: f32| -> Pos2 {
+        let (sa, ca) = a.sin_cos();
+        pos2(cx + rx * cp * ca - ry * sp * sa, cy + rx * sp * ca + ry * cp * sa)
+    };
+    let der = |a: f32| -> Vec2 {
+        let (sa, ca) = a.sin_cos();
+        Vec2::new(-rx * cp * sa - ry * sp * ca, -rx * sp * sa + ry * cp * ca)
+    };
+    let mut out = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let a0 = theta1 + delta * i as f32;
+        let a1 = a0 + delta;
+        let s0 = ept(a0);
+        let s1 = ept(a1);
+        let c1 = s0 + der(a0) * t;
+        let c2 = s1 - der(a1) * t;
+        out.push((c1, c2, s1));
+    }
+    out
+}
+
+/// Parse an SVG path `d` attribute into flattened contours, with an affine `m` applied and curves
+/// flattened to `tol` (both in SVG user units; `tol` is measured after `m`).
+pub fn parse_path_d_tf(d: &str, m: &Aff, tol: f32) -> Vec<Contour> {
     let mut out: Vec<Contour> = Vec::new();
     let mut cur: Contour = Vec::new();
+    let b = d.as_bytes();
+    let mut i = 0usize;
+    // Pen state is kept in LOCAL (untransformed) user space; points are mapped by `m` on push.
     let mut pen = Pos2::ZERO;
     let mut start = Pos2::ZERO;
-    let mut last_ctrl: Option<Pos2> = None;
-    let mut cmd = 'M';
-    let mut k = 0;
-    let num = |k: &mut usize| -> Option<f32> {
-        if let Some(Tok::Num(v)) = toks.get(*k) {
-            *k += 1;
-            Some(*v)
+    let mut last_c: Option<Pos2> = None; // last cubic control (local)
+    let mut last_q: Option<Pos2> = None; // last quadratic control (local)
+    let mut cmd = b' ';
+
+    let skip_sep = |b: &[u8], i: &mut usize| {
+        while *i < b.len() && (b[*i] == b',' || (b[*i] as char).is_whitespace()) {
+            *i += 1;
+        }
+    };
+    let read_num = |b: &[u8], i: &mut usize| -> Option<f32> {
+        // skip separators
+        while *i < b.len() && (b[*i] == b',' || (b[*i] as char).is_whitespace()) {
+            *i += 1;
+        }
+        let s = *i;
+        if *i < b.len() && (b[*i] == b'+' || b[*i] == b'-') {
+            *i += 1;
+        }
+        let mut seen_dot = false;
+        let mut any = false;
+        while *i < b.len() {
+            let ch = b[*i] as char;
+            if ch.is_ascii_digit() {
+                *i += 1;
+                any = true;
+            } else if ch == '.' && !seen_dot {
+                seen_dot = true;
+                *i += 1;
+            } else if (ch == 'e' || ch == 'E') && any {
+                *i += 1;
+                if *i < b.len() && (b[*i] == b'+' || b[*i] == b'-') {
+                    *i += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        if !any {
+            return None;
+        }
+        std::str::from_utf8(&b[s..*i]).ok()?.parse().ok()
+    };
+    // A flag is a single '0' or '1' (SVG arc flags may be written with no separator).
+    let read_flag = |b: &[u8], i: &mut usize| -> Option<bool> {
+        while *i < b.len() && (b[*i] == b',' || (b[*i] as char).is_whitespace()) {
+            *i += 1;
+        }
+        if *i < b.len() && (b[*i] == b'0' || b[*i] == b'1') {
+            let f = b[*i] == b'1';
+            *i += 1;
+            Some(f)
         } else {
             None
         }
     };
-    while k < toks.len() {
-        if let Tok::Cmd(c) = toks[k] {
-            cmd = c;
-            k += 1;
-            if c == 'Z' || c == 'z' {
+
+    loop {
+        skip_sep(b, &mut i);
+        if i >= b.len() {
+            break;
+        }
+        let ch = b[i] as char;
+        if ch.is_ascii_alphabetic() {
+            cmd = b[i];
+            i += 1;
+            if cmd == b'Z' || cmd == b'z' {
                 if !cur.is_empty() {
-                    cur.push(start);
+                    cur.push(m.apply(start));
                     out.push(std::mem::take(&mut cur));
                 }
                 pen = start;
-                last_ctrl = None;
+                last_c = None;
+                last_q = None;
                 continue;
             }
+        } else if cmd == b' ' || cmd == b'Z' || cmd == b'z' {
+            break; // numbers with no active drawing command
         }
-        let rel = cmd.is_ascii_lowercase();
+        let rel = (cmd as char).is_ascii_lowercase();
         let base = if rel { pen.to_vec2() } else { Vec2::ZERO };
-        match cmd.to_ascii_uppercase() {
+        match (cmd as char).to_ascii_uppercase() {
             'M' => {
-                let (Some(x), Some(y)) = (num(&mut k), num(&mut k)) else { break };
+                let (Some(x), Some(y)) = (read_num(b, &mut i), read_num(b, &mut i)) else { break };
                 if cur.len() > 1 {
                     out.push(std::mem::take(&mut cur));
                 }
                 cur.clear();
                 pen = pos2(x, y) + base;
                 start = pen;
-                cur.push(pen);
-                cmd = if rel { 'l' } else { 'L' };
-                last_ctrl = None;
+                cur.push(m.apply(pen));
+                cmd = if rel { b'l' } else { b'L' };
+                last_c = None;
+                last_q = None;
             }
             'L' => {
-                let (Some(x), Some(y)) = (num(&mut k), num(&mut k)) else { break };
+                let (Some(x), Some(y)) = (read_num(b, &mut i), read_num(b, &mut i)) else { break };
                 pen = pos2(x, y) + base;
-                cur.push(pen);
-                last_ctrl = None;
+                cur.push(m.apply(pen));
+                last_c = None;
+                last_q = None;
             }
             'H' => {
-                let Some(x) = num(&mut k) else { break };
+                let Some(x) = read_num(b, &mut i) else { break };
                 pen.x = if rel { pen.x + x } else { x };
-                cur.push(pen);
-                last_ctrl = None;
+                cur.push(m.apply(pen));
+                last_c = None;
+                last_q = None;
             }
             'V' => {
-                let Some(y) = num(&mut k) else { break };
+                let Some(y) = read_num(b, &mut i) else { break };
                 pen.y = if rel { pen.y + y } else { y };
-                cur.push(pen);
-                last_ctrl = None;
+                cur.push(m.apply(pen));
+                last_c = None;
+                last_q = None;
             }
-            'C' => {
-                let v: Vec<f32> = (0..6).filter_map(|_| num(&mut k)).collect();
-                if v.len() < 6 {
-                    break;
-                }
-                let p1 = pos2(v[0], v[1]) + base;
-                let p2 = pos2(v[2], v[3]) + base;
-                let p3 = pos2(v[4], v[5]) + base;
+            'C' | 'S' => {
+                let is_s = (cmd as char).to_ascii_uppercase() == 'S';
+                let p1 = if is_s {
+                    last_c.map(|c| pen + (pen - c)).unwrap_or(pen)
+                } else {
+                    let (Some(x), Some(y)) = (read_num(b, &mut i), read_num(b, &mut i)) else { break };
+                    pos2(x, y) + base
+                };
+                let (Some(x2), Some(y2)) = (read_num(b, &mut i), read_num(b, &mut i)) else { break };
+                let (Some(x3), Some(y3)) = (read_num(b, &mut i), read_num(b, &mut i)) else { break };
+                let p2 = pos2(x2, y2) + base;
+                let p3 = pos2(x3, y3) + base;
                 if cur.is_empty() {
-                    cur.push(pen);
+                    cur.push(m.apply(pen));
                 }
-                cubic(&mut cur, pen, p1, p2, p3, 16);
-                last_ctrl = Some(p2);
+                flatten_cubic_tol(&mut cur, m.apply(pen), m.apply(p1), m.apply(p2), m.apply(p3), tol, 0);
+                last_c = Some(p2);
+                last_q = None;
                 pen = p3;
             }
-            'S' => {
-                let v: Vec<f32> = (0..4).filter_map(|_| num(&mut k)).collect();
-                if v.len() < 4 {
-                    break;
-                }
-                let p1 = last_ctrl.map(|c| pen + (pen - c)).unwrap_or(pen);
-                let p2 = pos2(v[0], v[1]) + base;
-                let p3 = pos2(v[2], v[3]) + base;
+            'Q' | 'T' => {
+                let is_t = (cmd as char).to_ascii_uppercase() == 'T';
+                let c = if is_t {
+                    last_q.map(|q| pen + (pen - q)).unwrap_or(pen)
+                } else {
+                    let (Some(x), Some(y)) = (read_num(b, &mut i), read_num(b, &mut i)) else { break };
+                    pos2(x, y) + base
+                };
+                let (Some(x2), Some(y2)) = (read_num(b, &mut i), read_num(b, &mut i)) else { break };
+                let p2 = pos2(x2, y2) + base;
                 if cur.is_empty() {
-                    cur.push(pen);
+                    cur.push(m.apply(pen));
                 }
-                cubic(&mut cur, pen, p1, p2, p3, 16);
-                last_ctrl = Some(p2);
-                pen = p3;
-            }
-            'Q' => {
-                let v: Vec<f32> = (0..4).filter_map(|_| num(&mut k)).collect();
-                if v.len() < 4 {
-                    break;
-                }
-                let p1 = pos2(v[0], v[1]) + base;
-                let p2 = pos2(v[2], v[3]) + base;
-                if cur.is_empty() {
-                    cur.push(pen);
-                }
-                quad(&mut cur, pen, p1, p2, 12);
-                last_ctrl = Some(p1);
-                pen = p2;
-            }
-            'T' => {
-                let v: Vec<f32> = (0..2).filter_map(|_| num(&mut k)).collect();
-                if v.len() < 2 {
-                    break;
-                }
-                let p1 = last_ctrl.map(|c| pen + (pen - c)).unwrap_or(pen);
-                let p2 = pos2(v[0], v[1]) + base;
-                if cur.is_empty() {
-                    cur.push(pen);
-                }
-                quad(&mut cur, pen, p1, p2, 12);
-                last_ctrl = Some(p1);
+                flatten_quad_tol(&mut cur, m.apply(pen), m.apply(c), m.apply(p2), tol);
+                last_q = Some(c);
+                last_c = None;
                 pen = p2;
             }
             'A' => {
-                // Arcs are approximated by a straight segment to the end point.
-                let v: Vec<f32> = (0..7).filter_map(|_| num(&mut k)).collect();
-                if v.len() < 7 {
-                    break;
+                let (Some(rx), Some(ry)) = (read_num(b, &mut i), read_num(b, &mut i)) else { break };
+                let Some(xrot) = read_num(b, &mut i) else { break };
+                let (Some(large), Some(sweep)) = (read_flag(b, &mut i), read_flag(b, &mut i)) else { break };
+                let (Some(x), Some(y)) = (read_num(b, &mut i), read_num(b, &mut i)) else { break };
+                let end = pos2(x, y) + base;
+                if cur.is_empty() {
+                    cur.push(m.apply(pen));
                 }
-                pen = pos2(v[5], v[6]) + base;
-                cur.push(pen);
-                last_ctrl = None;
+                for (c1, c2, e) in arc_to_cubics(pen, rx, ry, xrot, large, sweep, end) {
+                    flatten_cubic_tol(&mut cur, m.apply(pen), m.apply(c1), m.apply(c2), m.apply(e), tol, 0);
+                    pen = e;
+                }
+                pen = end;
+                last_c = None;
+                last_q = None;
             }
             _ => {
-                k += 1;
+                // Unknown command: stop to avoid an infinite loop.
+                break;
             }
         }
     }
@@ -438,9 +669,9 @@ pub fn parse_path_d(d: &str) -> Vec<Contour> {
     out
 }
 
-enum Tok {
-    Cmd(char),
-    Num(f32),
+/// Parse an SVG path `d` attribute into flattened contours (in SVG user units).
+pub fn parse_path_d(d: &str) -> Vec<Contour> {
+    parse_path_d_tf(d, &Aff::ID, DEFAULT_CURVE_TOL)
 }
 
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
@@ -510,26 +741,160 @@ pub fn svg_inches_per_unit(text: &str) -> Option<f32> {
     }
 }
 
-/// Read the outlines of a simple SVG document (paths, rects, circles, ellipses, polygons, polylines, lines).
-pub fn parse_svg(text: &str) -> Vec<Contour> {
-    let mut out = Vec::new();
+/// The outline of a rectangle with optional corner radii (SVG `rect`), as one closed contour.
+/// Corners are sampled as outward-bulging quarter ellipses, clockwise in the SVG y-down frame.
+fn rect_contour(x: f32, y: f32, w: f32, h: f32, mut rx: f32, mut ry: f32, tol: f32) -> Contour {
+    rx = rx.clamp(0.0, w / 2.0);
+    ry = ry.clamp(0.0, h / 2.0);
+    if rx <= 1e-6 || ry <= 1e-6 {
+        return vec![pos2(x, y), pos2(x + w, y), pos2(x + w, y + h), pos2(x, y + h), pos2(x, y)];
+    }
+    // Points per quarter, scaled to the radius and tolerance.
+    let n = ((rx.max(ry) / tol.max(1e-4)).sqrt() as usize).clamp(4, 48);
+    let quarter = |c: &mut Contour, cx: f32, cy: f32, a0: f32, a1: f32| {
+        for i in 1..=n {
+            let a = a0 + (a1 - a0) * i as f32 / n as f32;
+            c.push(pos2(cx + rx * a.cos(), cy + ry * a.sin()));
+        }
+    };
+    use std::f32::consts::PI;
+    let mut c: Contour = vec![pos2(x + rx, y)]; // start on the top edge
+    c.push(pos2(x + w - rx, y));
+    quarter(&mut c, x + w - rx, y + ry, 1.5 * PI, 2.0 * PI); // top-right
+    c.push(pos2(x + w, y + h - ry));
+    quarter(&mut c, x + w - rx, y + h - ry, 0.0, 0.5 * PI); // bottom-right
+    c.push(pos2(x + rx, y + h));
+    quarter(&mut c, x + rx, y + h - ry, 0.5 * PI, PI); // bottom-left
+    c.push(pos2(x, y + ry));
+    quarter(&mut c, x + rx, y + ry, PI, 1.5 * PI); // top-left
+    c
+}
+
+/// Resolve a CSS/SVG colour string (`#rgb`, `#rrggbb`, a handful of named colours, `rgb(...)`) to
+/// an RGB triple. `none`, `transparent`, unknown names and `url(...)` paints return `None`.
+pub fn css_color(s: &str) -> Option<[u8; 3]> {
+    let s = s.trim();
+    let hex = |h: &str| -> Option<[u8; 3]> {
+        match h.len() {
+            3 => {
+                let v: Vec<u8> = h.chars().filter_map(|c| c.to_digit(16).map(|d| (d * 17) as u8)).collect();
+                (v.len() == 3).then(|| [v[0], v[1], v[2]])
+            }
+            6 => {
+                let n = u32::from_str_radix(h, 16).ok()?;
+                Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+            }
+            _ => None,
+        }
+    };
+    if let Some(h) = s.strip_prefix('#') {
+        return hex(h);
+    }
+    if let Some(inner) = s.strip_prefix("rgb(").and_then(|r| r.strip_suffix(')')) {
+        let v: Vec<u8> = inner.split(',').filter_map(|t| t.trim().trim_end_matches('%').parse().ok()).collect();
+        if v.len() == 3 {
+            return Some([v[0], v[1], v[2]]);
+        }
+    }
+    match s.to_ascii_lowercase().as_str() {
+        "none" | "transparent" => None,
+        "black" => Some([0, 0, 0]),
+        "white" => Some([255, 255, 255]),
+        "red" => Some([255, 0, 0]),
+        "green" => Some([0, 128, 0]),
+        "lime" => Some([0, 255, 0]),
+        "blue" => Some([0, 0, 255]),
+        "yellow" => Some([255, 255, 0]),
+        "cyan" | "aqua" => Some([0, 255, 255]),
+        "magenta" | "fuchsia" => Some([255, 0, 255]),
+        "gray" | "grey" => Some([128, 128, 128]),
+        "orange" => Some([255, 165, 0]),
+        "purple" => Some([128, 0, 128]),
+        "brown" => Some([165, 42, 42]),
+        "pink" => Some([255, 192, 203]),
+        _ => None,
+    }
+}
+
+/// Read an SVG document into cut outlines grouped by fill colour (Design-Space style), each group a
+/// `(colour, contours)` pair in first-seen order. Paths (all command types incl. arcs), rect (with
+/// `rx`/`ry` rounding), circle, ellipse, polygon, polyline and line are honoured, as are per-element
+/// and nested `<g>` `transform` and `fill` attributes. Elements with no fill fall back to their
+/// stroke colour, then black. Curves are flattened to a tolerance derived from the document scale.
+pub fn parse_svg_layers(text: &str) -> Vec<([u8; 3], Vec<Contour>)> {
+    let ipu = svg_inches_per_unit(text).unwrap_or(1.0 / 96.0).max(1e-6);
+    let tol = (0.004 / ipu).clamp(1e-3, 50.0);
+
+    // Each group stack frame carries the running transform and the inherited fill colour.
+    let mut stack: Vec<(Aff, Option<[u8; 3]>)> = vec![(Aff::ID, None)];
+    // Grouped output, plus an index from colour → slot so same-colour elements merge.
+    let mut groups: Vec<([u8; 3], Vec<Contour>)> = Vec::new();
+    let mut index: std::collections::HashMap<[u8; 3], usize> = std::collections::HashMap::new();
+    let mut push_group = |color: [u8; 3], cs: Vec<Contour>| {
+        if cs.is_empty() {
+            return;
+        }
+        let slot = *index.entry(color).or_insert_with(|| {
+            groups.push((color, Vec::new()));
+            groups.len() - 1
+        });
+        groups[slot].1.extend(cs);
+    };
+
     let mut rest = text;
     while let Some(lt) = rest.find('<') {
         rest = &rest[lt + 1..];
         let Some(gt) = rest.find('>') else { break };
         let tag = &rest[..gt];
         rest = &rest[gt + 1..];
+        if let Some(close) = tag.strip_prefix('/') {
+            if close.trim_start().starts_with('g') && stack.len() > 1 {
+                stack.pop();
+            }
+            continue;
+        }
+        if tag.starts_with('!') || tag.starts_with('?') {
+            continue;
+        }
         let name: String = tag.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        let self_closing = tag.trim_end().ends_with('/');
+        let (parent_m, parent_fill) = *stack.last().unwrap();
+        let own = attr(tag, "transform").map(parse_transform).unwrap_or(Aff::ID);
+        let m = parent_m.then(&own);
+        // Fill: own `fill` attr (or in a `style`), else inherited.
+        let own_fill = attr(tag, "fill").or_else(|| style_prop(tag, "fill"));
+        let fill = match own_fill {
+            Some(v) => css_color(v).map(Some).unwrap_or(None).or(if v.trim() == "none" { None } else { parent_fill }),
+            None => parent_fill,
+        };
+        if name == "g" {
+            if !self_closing {
+                stack.push((m, fill));
+            }
+            continue;
+        }
+        // The layer colour: fill, else stroke, else black.
+        let stroke = attr(tag, "stroke").or_else(|| style_prop(tag, "stroke")).and_then(css_color);
+        let color = fill.or(stroke).unwrap_or([0, 0, 0]);
+        let map = |c: Contour| -> Contour { c.into_iter().map(|p| m.apply(p)).collect() };
         match name.as_str() {
             "path" => {
                 if let Some(d) = attr(tag, "d") {
-                    out.extend(parse_path_d(d));
+                    push_group(color, parse_path_d_tf(d, &m, tol));
                 }
             }
             "rect" => {
                 let (x, y, w, h) = (num_attr(tag, "x"), num_attr(tag, "y"), num_attr(tag, "width"), num_attr(tag, "height"));
+                // SVG: if only one of rx/ry is given, the other matches it.
+                let (mut rx, mut ry) = (num_attr(tag, "rx"), num_attr(tag, "ry"));
+                if attr(tag, "rx").is_some() && attr(tag, "ry").is_none() {
+                    ry = rx;
+                }
+                if attr(tag, "ry").is_some() && attr(tag, "rx").is_none() {
+                    rx = ry;
+                }
                 if w > 0.0 && h > 0.0 {
-                    out.push(vec![pos2(x, y), pos2(x + w, y), pos2(x + w, y + h), pos2(x, y + h), pos2(x, y)]);
+                    push_group(color, vec![map(rect_contour(x, y, w, h, rx, ry, tol))]);
                 }
             }
             "circle" | "ellipse" => {
@@ -541,14 +906,12 @@ pub fn parse_svg(text: &str) -> Vec<Contour> {
                     (num_attr(tag, "rx"), num_attr(tag, "ry"))
                 };
                 if rx > 0.0 && ry > 0.0 {
-                    out.push(
-                        (0..=64)
-                            .map(|i| {
-                                let a = i as f32 / 64.0 * std::f32::consts::TAU;
-                                pos2(cx + rx * a.cos(), cy + ry * a.sin())
-                            })
-                            .collect(),
-                    );
+                    push_group(color, vec![map((0..=64)
+                        .map(|i| {
+                            let a = i as f32 / 64.0 * std::f32::consts::TAU;
+                            pos2(cx + rx * a.cos(), cy + ry * a.sin())
+                        })
+                        .collect())]);
                 }
             }
             "polygon" | "polyline" => {
@@ -564,20 +927,38 @@ pub fn parse_svg(text: &str) -> Vec<Contour> {
                         }
                     }
                     if c.len() > 1 {
-                        out.push(c);
+                        push_group(color, vec![map(c)]);
                     }
                 }
             }
             "line" => {
-                out.push(vec![
+                push_group(color, vec![map(vec![
                     pos2(num_attr(tag, "x1"), num_attr(tag, "y1")),
                     pos2(num_attr(tag, "x2"), num_attr(tag, "y2")),
-                ]);
+                ])]);
             }
             _ => {}
         }
     }
-    out
+    groups
+}
+
+/// A single property from an element's `style="k:v;…"` attribute (e.g. `fill`, `stroke`).
+fn style_prop<'a>(tag: &'a str, key: &str) -> Option<&'a str> {
+    let style = attr(tag, "style")?;
+    for decl in style.split(';') {
+        let mut kv = decl.splitn(2, ':');
+        if kv.next().map(|k| k.trim()) == Some(key) {
+            return kv.next().map(|v| v.trim());
+        }
+    }
+    None
+}
+
+/// Read the outlines of an SVG document (all layers flattened, colour ignored). See
+/// [`parse_svg_layers`] for the per-colour grouping used on import.
+pub fn parse_svg(text: &str) -> Vec<Contour> {
+    parse_svg_layers(text).into_iter().flat_map(|(_, cs)| cs).collect()
 }
 
 /// One contour as SVG path data, in the given unit scale.
@@ -1243,6 +1624,132 @@ mod tests {
     fn svg_shapes() {
         let c = parse_svg("<svg><rect x='1' y='1' width='2' height='3'/><circle cx=\"5\" cy=\"5\" r=\"1\"/></svg>");
         assert_eq!(c.len(), 2);
+    }
+
+    fn bb(c: &[Contour]) -> (Pos2, Pos2) {
+        bounds(c.iter().flatten().copied())
+    }
+    fn near(a: f32, b: f32, eps: f32) -> bool {
+        (a - b).abs() < eps
+    }
+
+    #[test]
+    fn arc_makes_a_round_circle() {
+        // A full circle written as two 180° arcs, radius 28 centred at (48,48).
+        let c = parse_path_d("M20 48 a28 28 0 1 0 56 0 a28 28 0 1 0 -56 0 Z");
+        assert_eq!(c.len(), 1);
+        let (min, max) = bb(&c);
+        assert!(near(min.x, 20.0, 0.5) && near(max.x, 76.0, 0.5), "x span {min:?}..{max:?}");
+        assert!(near(min.y, 20.0, 0.5) && near(max.y, 76.0, 0.5), "y span {min:?}..{max:?}");
+        // every flattened point sits near radius 28 from the centre (it's a real arc, not a chord)
+        for p in c[0].iter() {
+            let r = ((p.x - 48.0).powi(2) + (p.y - 48.0).powi(2)).sqrt();
+            assert!(near(r, 28.0, 0.5), "point {p:?} off the circle: r={r}");
+        }
+    }
+
+    #[test]
+    fn compact_arc_flags_parse() {
+        // Flags packed with no separators: large=0, sweep=1 written "01".
+        let c = parse_path_d("M0 0 A5 5 0 01 10 0");
+        assert!(!c.is_empty());
+        let (min, max) = bb(&c);
+        assert!(near(min.x, 0.0, 0.2) && near(max.x, 10.0, 0.2), "{min:?}..{max:?}");
+        // sweep=1 is the positive-angle (clockwise, y-down) direction: this semicircle bulges up.
+        assert!(near(min.y, -5.0, 0.3), "bulge {min:?}");
+    }
+
+    #[test]
+    fn transform_translate_and_scale() {
+        let m = parse_transform("translate(10,20) scale(2,3)");
+        // (1,1) → scale → (2,3) → translate → (12,23)
+        assert_eq!(m.apply(pos2(1.0, 1.0)), pos2(12.0, 23.0));
+        let c = parse_path_d_tf("M0 0 L1 1", &m, DEFAULT_CURVE_TOL);
+        assert_eq!(c[0][0], pos2(10.0, 20.0));
+        assert_eq!(c[0][1], pos2(12.0, 23.0));
+    }
+
+    #[test]
+    fn transform_rotate_about_point() {
+        let m = parse_transform("rotate(90 10 10)");
+        // rotating (20,10) by 90° about (10,10) → (10,20)
+        let p = m.apply(pos2(20.0, 10.0));
+        assert!(near(p.x, 10.0, 1e-3) && near(p.y, 20.0, 1e-3), "{p:?}");
+    }
+
+    #[test]
+    fn nested_groups_apply_transforms() {
+        // Inner rect at local (-40..40, -20..20), scaled x1.2, rotated 30°, translated to (100,100).
+        let svg = "<svg viewBox='0 0 200 200'><g transform='translate(100,100)'>\
+            <g transform='rotate(30)'><rect x='-40' y='-20' width='80' height='40' transform='scale(1.2,1)'/></g>\
+            </g></svg>";
+        let c = parse_svg(svg);
+        assert_eq!(c.len(), 1);
+        let (min, max) = bb(&c);
+        let ctr = pos2((min.x + max.x) / 2.0, (min.y + max.y) / 2.0);
+        // Centre of the rect stays the group origin (100,100) through rotation/scale about it.
+        assert!(near(ctr.x, 100.0, 1.0) && near(ctr.y, 100.0, 1.0), "centre {ctr:?}");
+        // A 96x40 box rotated 30° spans ~96·cos30+40·sin30 = 103.1 in x.
+        assert!(near(max.x - min.x, 103.1, 2.0), "width {}", max.x - min.x);
+    }
+
+    #[test]
+    fn rounded_rect_has_no_sharp_corner() {
+        let svg = "<svg viewBox='0 0 100 100'><rect x='0' y='0' width='60' height='40' rx='10' ry='10'/></svg>";
+        let c = parse_svg(svg);
+        assert_eq!(c.len(), 1);
+        let (min, max) = bb(&c);
+        assert!(near(min.x, 0.0, 0.1) && near(max.x, 60.0, 0.1) && near(max.y, 40.0, 0.1));
+        // The true rectangle corner (0,0) is cut away: no point sits in the 0..3 square corner.
+        assert!(!c[0].iter().any(|p| p.x < 3.0 && p.y < 3.0), "corner not rounded");
+        // Many points (arcs), not just 4.
+        assert!(c[0].len() > 12);
+    }
+
+    #[test]
+    fn layers_split_by_fill_colour() {
+        let svg = "<svg viewBox='0 0 100 100'>\
+            <rect x='0' y='0' width='10' height='10' fill='#ff0000'/>\
+            <circle cx='50' cy='50' r='5' fill='red'/>\
+            <rect x='20' y='20' width='10' height='10' fill='blue'/>\
+            <path d='M0 0 L5 0' stroke='#00ff00' fill='none'/></svg>";
+        let layers = parse_svg_layers(svg);
+        assert_eq!(layers.len(), 3, "red (merged), blue, green-stroke");
+        let red = layers.iter().find(|(c, _)| *c == [255, 0, 0]).expect("red layer");
+        assert_eq!(red.1.len(), 2, "both red shapes merge into one layer");
+        assert!(layers.iter().any(|(c, _)| *c == [0, 0, 255]), "blue");
+        // fill:none with a stroke falls back to the stroke colour
+        assert!(layers.iter().any(|(c, _)| *c == [0, 255, 0]), "green stroke");
+        // parse_svg still returns every contour flattened
+        assert_eq!(parse_svg(svg).len(), 4);
+    }
+
+    #[test]
+    fn group_fill_is_inherited() {
+        let svg = "<svg viewBox='0 0 50 50'><g fill='#112233'>\
+            <rect x='0' y='0' width='5' height='5'/><rect x='6' y='0' width='5' height='5' fill='#445566'/>\
+            </g></svg>";
+        let l = parse_svg_layers(svg);
+        assert_eq!(l.len(), 2);
+        assert!(l.iter().any(|(c, _)| *c == [0x11, 0x22, 0x33]), "inherited group fill");
+        assert!(l.iter().any(|(c, _)| *c == [0x44, 0x55, 0x66]), "own fill overrides group");
+    }
+
+    #[test]
+    fn css_colours_parse() {
+        assert_eq!(css_color("#f00"), Some([255, 0, 0]));
+        assert_eq!(css_color("#00ff00"), Some([0, 255, 0]));
+        assert_eq!(css_color("rgb(10, 20, 30)"), Some([10, 20, 30]));
+        assert_eq!(css_color("blue"), Some([0, 0, 255]));
+        assert_eq!(css_color("none"), None);
+    }
+
+    #[test]
+    fn flatten_tolerance_scales_with_size() {
+        // A large cubic should get more points than a tiny one at the same tolerance.
+        let big = parse_path_d_tf("M0 0 C0 100 100 100 100 0", &Aff::ID, 0.1);
+        let small = parse_path_d_tf("M0 0 C0 1 1 1 1 0", &Aff::ID, 0.1);
+        assert!(big[0].len() > small[0].len(), "big {} small {}", big[0].len(), small[0].len());
     }
     #[test]
     fn text_has_outlines() {

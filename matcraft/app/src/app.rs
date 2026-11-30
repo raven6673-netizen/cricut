@@ -1339,7 +1339,7 @@ impl App {
     fn import_file(&mut self, input: &str) {
         let input = input.trim();
         if input.starts_with('<') {
-            self.import_outlines("Uploaded image", geometry::parse_svg(input), geometry::svg_inches_per_unit(input).unwrap_or(0.0));
+            self.import_svg("Uploaded image", geometry::parse_svg_layers(input), geometry::svg_inches_per_unit(input).unwrap_or(0.0));
             return;
         }
         let path = input.trim_matches('"');
@@ -1354,7 +1354,7 @@ impl App {
         let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Image".into());
         if lower.ends_with(".svg") {
             let text = String::from_utf8_lossy(&bytes);
-            self.import_outlines(&name, geometry::parse_svg(&text), geometry::svg_inches_per_unit(&text).unwrap_or(0.0));
+            self.import_svg(&name, geometry::parse_svg_layers(&text), geometry::svg_inches_per_unit(&text).unwrap_or(0.0));
         } else if lower.ends_with(".dxf") {
             // DXF drawings are usually in millimetres
             self.import_outlines(&name, geometry::parse_dxf(&String::from_utf8_lossy(&bytes)), 1.0 / 25.4);
@@ -1528,6 +1528,39 @@ impl App {
             self.push_and_select(it);
         }
         self.status = format!("Imported {} outline(s).", contours.len());
+    }
+
+    /// Bring an SVG in as one layer per fill colour (Design-Space style): every colour group keeps
+    /// its own colour and becomes a separately selectable layer, all scaled together so their
+    /// relative positions are preserved, and bound into one group so they move as a unit.
+    fn import_svg(&mut self, name: &str, layers: Vec<([u8; 3], Vec<Contour>)>, inches_per_unit: f32) {
+        let total: usize = layers.iter().map(|(_, c)| c.len()).sum();
+        if total == 0 {
+            self.status = "No shapes found in that file.".into();
+            return;
+        }
+        self.snapshot();
+        let (min, max) = geometry::bounds(layers.iter().flat_map(|(_, c)| c.iter().flatten().copied()));
+        let ext = (max - min).max(Vec2::splat(1e-4));
+        let real = ext.x.max(ext.y) * inches_per_unit;
+        let s = if inches_per_unit > 0.0 && (0.1..=24.0).contains(&real) { inches_per_unit } else { 4.0 / ext.x.max(ext.y) };
+        let place = self.place_point();
+        let op = self.default_op();
+        self.next_group += 1;
+        let g = self.next_group;
+        let multi = layers.len() > 1;
+        let start = self.items.len();
+        for (color, contours) in &layers {
+            let world: Vec<Contour> = contours.iter().map(|c| c.iter().map(|p| place + (*p - min) * s).collect()).collect();
+            if let Some(mut it) = Item::from_world(name, world, *color, op) {
+                if multi {
+                    it.group = Some(g);
+                }
+                self.items.push(it);
+            }
+        }
+        self.selection = (start..self.items.len()).collect();
+        self.status = format!("Imported {} outline(s) in {} layer(s).", total, self.items.len() - start);
     }
 
     fn finish_image_import(&mut self) {
