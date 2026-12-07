@@ -10,6 +10,7 @@ mod geometry;
 mod kwrap;
 mod machine;
 mod materials;
+mod update;
 mod vectorize;
 
 use std::sync::{Arc, Mutex};
@@ -244,6 +245,12 @@ fn main() -> eframe::Result<()> {
             }
             if let Some(n) = argv.iter().position(|a| a == "--home-variant").and_then(|i| argv.get(i + 1)).and_then(|s| s.parse().ok()) {
                 inner.set_home_variant(n);
+            }
+            if std::env::args().any(|a| a == "--pen-demo") {
+                inner.demo_pen();
+            }
+            if std::env::args().any(|a| a == "--node-demo") {
+                inner.demo_nodes();
             }
             if std::env::args().any(|a| a == "--cut-progress") {
                 inner.preview_cut_overlay(false);

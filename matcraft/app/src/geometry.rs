@@ -362,6 +362,13 @@ pub fn parse_transform(s: &str) -> Aff {
 
 /// Flatten a cubic Bézier into `out` (excluding the start point) by adaptive subdivision until the
 /// chord error is within `tol`. Points are in the same space as the control points.
+/// Flatten a cubic Bézier into `out` (excluding the start point) to a chord tolerance `tol`,
+/// in whatever units the points are given. Used by the pen tool to turn drawn curves into cut-ready
+/// polylines (the cut protocol has no curve record).
+pub fn flatten_cubic_pub(out: &mut Contour, p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, tol: f32) {
+    flatten_cubic_tol(out, p0, p1, p2, p3, tol, 0);
+}
+
 fn flatten_cubic_tol(out: &mut Contour, p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2, tol: f32, depth: u8) {
     // Error estimate: how far the control points sit off the p0→p3 chord.
     let d = p3 - p0;
@@ -816,76 +823,273 @@ pub fn css_color(s: &str) -> Option<[u8; 3]> {
     }
 }
 
-/// Read an SVG document into cut outlines grouped by fill colour (Design-Space style), each group a
-/// `(colour, contours)` pair in first-seen order. Paths (all command types incl. arcs), rect (with
-/// `rx`/`ry` rounding), circle, ellipse, polygon, polyline and line are honoured, as are per-element
-/// and nested `<g>` `transform` and `fill` attributes. Elements with no fill fall back to their
-/// stroke colour, then black. Curves are flattened to a tolerance derived from the document scale.
-pub fn parse_svg_layers(text: &str) -> Vec<([u8; 3], Vec<Contour>)> {
-    let ipu = svg_inches_per_unit(text).unwrap_or(1.0 / 96.0).max(1e-6);
-    let tol = (0.004 / ipu).clamp(1e-3, 50.0);
+/// A parsed XML element: the raw text of its opening tag (for `attr`/`style_prop` lookups), its
+/// lower-cased name, and its children. Text nodes are dropped (SVG geometry lives in attributes);
+/// `<style>` CSS is pulled from the source separately by [`collect_css`].
+struct El {
+    tag: String,
+    name: String,
+    children: Vec<El>,
+}
 
-    // Each group stack frame carries the running transform and the inherited fill colour.
-    let mut stack: Vec<(Aff, Option<[u8; 3]>)> = vec![(Aff::ID, None)];
-    // Grouped output, plus an index from colour → slot so same-colour elements merge.
-    let mut groups: Vec<([u8; 3], Vec<Contour>)> = Vec::new();
-    let mut index: std::collections::HashMap<[u8; 3], usize> = std::collections::HashMap::new();
-    let mut push_group = |color: [u8; 3], cs: Vec<Contour>| {
-        if cs.is_empty() {
-            return;
-        }
-        let slot = *index.entry(color).or_insert_with(|| {
-            groups.push((color, Vec::new()));
-            groups.len() - 1
-        });
-        groups[slot].1.extend(cs);
+/// Build a shallow XML tree from an SVG document. Comments, doctypes and processing instructions are
+/// skipped; mismatched or missing close tags are tolerated (unclosed elements are flushed at EOF).
+fn parse_xml(text: &str) -> Vec<El> {
+    let mut roots: Vec<El> = Vec::new();
+    let mut stack: Vec<El> = Vec::new();
+    let push = |stack: &mut Vec<El>, roots: &mut Vec<El>, el: El| match stack.last_mut() {
+        Some(parent) => parent.children.push(el),
+        None => roots.push(el),
     };
-
     let mut rest = text;
     while let Some(lt) = rest.find('<') {
         rest = &rest[lt + 1..];
+        // Skip comments wholesale so a `>` inside them is not mistaken for a tag end.
+        if let Some(after) = rest.strip_prefix("!--") {
+            rest = after.find("-->").map(|e| &after[e + 3..]).unwrap_or("");
+            continue;
+        }
         let Some(gt) = rest.find('>') else { break };
         let tag = &rest[..gt];
         rest = &rest[gt + 1..];
-        if let Some(close) = tag.strip_prefix('/') {
-            if close.trim_start().starts_with('g') && stack.len() > 1 {
-                stack.pop();
-            }
-            continue;
-        }
         if tag.starts_with('!') || tag.starts_with('?') {
             continue;
         }
-        let name: String = tag.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
-        let self_closing = tag.trim_end().ends_with('/');
-        let (parent_m, parent_fill) = *stack.last().unwrap();
-        let own = attr(tag, "transform").map(parse_transform).unwrap_or(Aff::ID);
-        let m = parent_m.then(&own);
-        // Fill: own `fill` attr (or in a `style`), else inherited.
-        let own_fill = attr(tag, "fill").or_else(|| style_prop(tag, "fill"));
-        let fill = match own_fill {
-            Some(v) => css_color(v).map(Some).unwrap_or(None).or(if v.trim() == "none" { None } else { parent_fill }),
-            None => parent_fill,
-        };
-        if name == "g" {
-            if !self_closing {
-                stack.push((m, fill));
+        if let Some(close) = tag.strip_prefix('/') {
+            let want: String = close.trim().chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+            // Pop up to and including the matching open element (tolerate stray closers).
+            if let Some(depth) = stack.iter().rposition(|e| e.name == want) {
+                while stack.len() > depth {
+                    let done = stack.pop().unwrap();
+                    push(&mut stack, &mut roots, done);
+                }
             }
             continue;
         }
-        // The layer colour: fill, else stroke, else black.
-        let stroke = attr(tag, "stroke").or_else(|| style_prop(tag, "stroke")).and_then(css_color);
-        let color = fill.or(stroke).unwrap_or([0, 0, 0]);
-        let map = |c: Contour| -> Contour { c.into_iter().map(|p| m.apply(p)).collect() };
-        match name.as_str() {
-            "path" => {
-                if let Some(d) = attr(tag, "d") {
-                    push_group(color, parse_path_d_tf(d, &m, tol));
+        let name: String =
+            tag.chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        if name.is_empty() {
+            continue;
+        }
+        let self_closing = tag.trim_end().ends_with('/');
+        let el = El { tag: tag.trim_end().trim_end_matches('/').trim_end().to_string(), name, children: Vec::new() };
+        if self_closing {
+            push(&mut stack, &mut roots, el);
+        } else {
+            stack.push(el);
+        }
+    }
+    while let Some(done) = stack.pop() {
+        push(&mut stack, &mut roots, done);
+    }
+    roots
+}
+
+/// A simple CSS rule from a `<style>` block: one selector plus optional fill/stroke paints.
+struct CssRule {
+    sel: CssSel,
+    fill: Option<String>,
+    stroke: Option<String>,
+    /// Specificity (id > class > element) so the most specific match wins; document order breaks ties.
+    spec: u8,
+}
+
+enum CssSel {
+    Id(String),
+    Class(String),
+    Tag(String),
+    All,
+}
+
+/// Pull every `<style>…</style>` block out of the source and parse simple selectors
+/// (`tag`, `.class`, `#id`, `*`, comma lists) with `fill`/`stroke` declarations.
+fn collect_css(text: &str) -> Vec<CssRule> {
+    let mut rules = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("<style") {
+        rest = &rest[open..];
+        let Some(gt) = rest.find('>') else { break };
+        rest = &rest[gt + 1..];
+        let Some(end) = rest.find("</style") else { break };
+        let css = &rest[..end];
+        rest = &rest[end..];
+        // Strip /* comments */.
+        let mut body = String::new();
+        let mut c = css;
+        while let Some(s) = c.find("/*") {
+            body.push_str(&c[..s]);
+            c = c[s + 2..].find("*/").map(|e| &c[s + 2 + e + 2..]).unwrap_or("");
+        }
+        body.push_str(c);
+        // Each rule is `selectors { decls }`.
+        let mut b = body.as_str();
+        while let Some(brace) = b.find('{') {
+            let selectors = b[..brace].trim();
+            let after = &b[brace + 1..];
+            let Some(close) = after.find('}') else { break };
+            let decls = &after[..close];
+            b = &after[close + 1..];
+            let (mut fill, mut stroke) = (None, None);
+            for decl in decls.split(';') {
+                let mut kv = decl.splitn(2, ':');
+                match (kv.next().map(str::trim), kv.next().map(str::trim)) {
+                    (Some("fill"), Some(v)) => fill = Some(v.to_string()),
+                    (Some("stroke"), Some(v)) => stroke = Some(v.to_string()),
+                    _ => {}
                 }
             }
+            if fill.is_none() && stroke.is_none() {
+                continue;
+            }
+            for sel in selectors.split(',') {
+                let sel = sel.trim();
+                if sel.is_empty() {
+                    continue;
+                }
+                // Only the last simple token of a compound/descendant selector is honoured.
+                let token = sel.split(|c: char| c.is_whitespace() || c == '>').last().unwrap_or(sel);
+                let (css_sel, spec) = if token == "*" {
+                    (CssSel::All, 0)
+                } else if let Some(id) = token.strip_prefix('#') {
+                    (CssSel::Id(id.to_string()), 3)
+                } else if let Some(cl) = token.strip_prefix('.') {
+                    (CssSel::Class(cl.trim_start_matches('.').to_string()), 2)
+                } else {
+                    (CssSel::Tag(token.to_ascii_lowercase()), 1)
+                };
+                rules.push(CssRule { sel: css_sel, fill: fill.clone(), stroke: stroke.clone(), spec });
+            }
+        }
+    }
+    rules
+}
+
+/// Does an element's `class` attribute contain `name`?
+fn has_class(tag: &str, name: &str) -> bool {
+    attr(tag, "class").map(|c| c.split_whitespace().any(|c| c == name)).unwrap_or(false)
+}
+
+/// Walker state and output for [`parse_svg_layers`]: resolves `<use>`/`<defs>`/`<symbol>`
+/// references, applies `<style>` rules and clip paths, and groups contours by colour.
+struct SvgReader<'a> {
+    ids: std::collections::HashMap<String, &'a El>,
+    css: Vec<CssRule>,
+    tol: f32,
+    groups: Vec<([u8; 3], Vec<Contour>)>,
+    index: std::collections::HashMap<[u8; 3], usize>,
+    depth: u32,
+}
+
+/// What a `fill`/`stroke` value resolves to: a concrete colour, an explicit "no paint" (`none`,
+/// or a `url()` that names nothing), or absent (so the inherited colour applies).
+enum Paint {
+    Color([u8; 3]),
+    None,
+    Absent,
+}
+
+impl<'a> SvgReader<'a> {
+    fn push_group(&mut self, color: [u8; 3], cs: Vec<Contour>) {
+        let cs: Vec<Contour> = cs.into_iter().filter(|c| c.len() > 1).collect();
+        if cs.is_empty() {
+            return;
+        }
+        let slot = *self.index.entry(color).or_insert_with(|| {
+            self.groups.push((color, Vec::new()));
+            self.groups.len() - 1
+        });
+        self.groups[slot].1.extend(cs);
+    }
+
+    /// The CSS declaration (fill or stroke, by `want_fill`) with the highest specificity that matches
+    /// this element, document order breaking ties.
+    fn css_value(&self, tag: &str, want_fill: bool) -> Option<&str> {
+        let mut best: Option<(u8, &str)> = None;
+        for r in &self.css {
+            let v = if want_fill { &r.fill } else { &r.stroke };
+            let Some(v) = v else { continue };
+            let hit = match &r.sel {
+                CssSel::All => true,
+                CssSel::Id(id) => attr(tag, "id") == Some(id.as_str()),
+                CssSel::Class(cl) => has_class(tag, cl),
+                CssSel::Tag(t) => tag.chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>().eq_ignore_ascii_case(t),
+            };
+            if hit && best.map(|(s, _)| r.spec >= s).unwrap_or(true) {
+                best = Some((r.spec, v));
+            }
+        }
+        best.map(|(_, v)| v)
+    }
+
+    /// Resolve a paint string, following `url(#id)` to a gradient's first stop colour.
+    fn paint(&self, v: &str) -> Paint {
+        let v = v.trim();
+        if v.eq_ignore_ascii_case("none") || v.eq_ignore_ascii_case("transparent") {
+            return Paint::None;
+        }
+        if let Some(rest) = v.strip_prefix("url(") {
+            let id = rest.trim_start_matches(['#', ' ']).split([')', ' ', '#']).next().unwrap_or("");
+            return match self.gradient_stop(id) {
+                Some(c) => Paint::Color(c),
+                None => Paint::None,
+            };
+        }
+        match css_color(v) {
+            Some(c) => Paint::Color(c),
+            None => Paint::Absent,
+        }
+    }
+
+    /// The first `<stop>` colour of a gradient (or pattern) by id — a solid-fill approximation of a
+    /// gradient, so colour-layer separation stays sensible rather than defaulting to black.
+    fn gradient_stop(&self, id: &str) -> Option<[u8; 3]> {
+        let el = self.ids.get(id)?;
+        fn first_stop<'b>(el: &'b El) -> Option<&'b El> {
+            for c in &el.children {
+                if c.name == "stop" {
+                    return Some(c);
+                }
+                if let Some(s) = first_stop(c) {
+                    return Some(s);
+                }
+            }
+            None
+        }
+        // A gradient may inherit its stops via xlink:href from another gradient.
+        let stop = first_stop(el).or_else(|| {
+            let href = attr(&el.tag, "href").or_else(|| attr(&el.tag, "xlink:href"))?;
+            let rid = href.trim_start_matches('#');
+            first_stop(self.ids.get(rid)?)
+        })?;
+        let col = attr(&stop.tag, "stop-color").or_else(|| style_prop(&stop.tag, "stop-color"))?;
+        css_color(col)
+    }
+
+    /// Resolve a property (fill or stroke) by CSS precedence: inline `style` > stylesheet >
+    /// presentation attribute, falling back to the inherited value.
+    fn resolve(&self, tag: &str, key: &str, inherited: Option<[u8; 3]>) -> Option<[u8; 3]> {
+        let want_fill = key == "fill";
+        let raw = style_prop(tag, key)
+            .or_else(|| self.css_value(tag, want_fill))
+            .or_else(|| attr(tag, key));
+        match raw {
+            Some(v) => match self.paint(v) {
+                Paint::Color(c) => Some(c),
+                Paint::None => None,
+                Paint::Absent => inherited,
+            },
+            None => inherited,
+        }
+    }
+
+    /// Geometry of a leaf element (path/rect/circle/ellipse/polygon/polyline/line) mapped by `m`.
+    fn leaf_contours(&self, el: &El, m: &Aff) -> Vec<Contour> {
+        let tag = el.tag.as_str();
+        let map = |c: Contour| -> Contour { c.into_iter().map(|p| m.apply(p)).collect() };
+        match el.name.as_str() {
+            "path" => attr(tag, "d").map(|d| parse_path_d_tf(d, m, self.tol)).unwrap_or_default(),
             "rect" => {
                 let (x, y, w, h) = (num_attr(tag, "x"), num_attr(tag, "y"), num_attr(tag, "width"), num_attr(tag, "height"));
-                // SVG: if only one of rx/ry is given, the other matches it.
                 let (mut rx, mut ry) = (num_attr(tag, "rx"), num_attr(tag, "ry"));
                 if attr(tag, "rx").is_some() && attr(tag, "ry").is_none() {
                     ry = rx;
@@ -894,53 +1098,180 @@ pub fn parse_svg_layers(text: &str) -> Vec<([u8; 3], Vec<Contour>)> {
                     rx = ry;
                 }
                 if w > 0.0 && h > 0.0 {
-                    push_group(color, vec![map(rect_contour(x, y, w, h, rx, ry, tol))]);
+                    vec![map(rect_contour(x, y, w, h, rx, ry, self.tol))]
+                } else {
+                    Vec::new()
                 }
             }
             "circle" | "ellipse" => {
                 let (cx, cy) = (num_attr(tag, "cx"), num_attr(tag, "cy"));
-                let (rx, ry) = if name == "circle" {
+                let (rx, ry) = if el.name == "circle" {
                     let r = num_attr(tag, "r");
                     (r, r)
                 } else {
                     (num_attr(tag, "rx"), num_attr(tag, "ry"))
                 };
                 if rx > 0.0 && ry > 0.0 {
-                    push_group(color, vec![map((0..=64)
+                    vec![map((0..=64)
                         .map(|i| {
                             let a = i as f32 / 64.0 * std::f32::consts::TAU;
                             pos2(cx + rx * a.cos(), cy + ry * a.sin())
                         })
-                        .collect())]);
+                        .collect())]
+                } else {
+                    Vec::new()
                 }
             }
             "polygon" | "polyline" => {
-                if let Some(pts) = attr(tag, "points") {
-                    let v: Vec<f32> = pts
-                        .split(|c: char| c == ',' || c.is_whitespace())
-                        .filter_map(|s| s.parse().ok())
-                        .collect();
-                    let mut c: Contour = v.chunks(2).filter(|p| p.len() == 2).map(|p| pos2(p[0], p[1])).collect();
-                    if name == "polygon" {
-                        if let Some(f) = c.first().copied() {
-                            c.push(f);
-                        }
+                let Some(pts) = attr(tag, "points") else { return Vec::new() };
+                let v: Vec<f32> = pts.split(|c: char| c == ',' || c.is_whitespace()).filter_map(|s| s.parse().ok()).collect();
+                let mut c: Contour = v.chunks(2).filter(|p| p.len() == 2).map(|p| pos2(p[0], p[1])).collect();
+                if el.name == "polygon" {
+                    if let Some(f) = c.first().copied() {
+                        c.push(f);
                     }
-                    if c.len() > 1 {
-                        push_group(color, vec![map(c)]);
+                }
+                if c.len() > 1 {
+                    vec![map(c)]
+                } else {
+                    Vec::new()
+                }
+            }
+            "line" => vec![map(vec![pos2(num_attr(tag, "x1"), num_attr(tag, "y1")), pos2(num_attr(tag, "x2"), num_attr(tag, "y2"))])],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The clip region named by a `clip-path="url(#id)"` value: the union of the clipPath's child
+    /// geometry, mapped by `m` (userSpaceOnUse). Returns `None` if the id names nothing usable.
+    fn clip_region(&self, clip_attr: &str, m: &Aff) -> Option<Vec<Contour>> {
+        let rest = clip_attr.trim().strip_prefix("url(")?;
+        let id = rest.trim_start_matches(['#', ' ']).split([')', ' ', '#']).next().unwrap_or("");
+        let el = self.ids.get(id)?;
+        if el.name != "clippath" {
+            return None;
+        }
+        let cm = m.then(&attr(&el.tag, "transform").map(parse_transform).unwrap_or(Aff::ID));
+        let mut cs: Vec<Contour> = Vec::new();
+        for child in &el.children {
+            let child_m = cm.then(&attr(&child.tag, "transform").map(parse_transform).unwrap_or(Aff::ID));
+            cs.extend(self.leaf_contours(child, &child_m));
+        }
+        (!cs.is_empty()).then_some(cs)
+    }
+
+    /// Recursively render an element and its subtree.
+    fn render(&mut self, el: &El, parent_m: Aff, inherited_fill: Option<[u8; 3]>, clip: Option<&[Contour]>) {
+        self.depth += 1;
+        if self.depth > 64 {
+            self.depth -= 1;
+            return; // guard against a self-referential <use> cycle
+        }
+        let tag = el.tag.as_str();
+        let m = parent_m.then(&attr(tag, "transform").map(parse_transform).unwrap_or(Aff::ID));
+        let fill = self.resolve(tag, "fill", inherited_fill);
+        // A clip-path on this element narrows the region for it and its subtree.
+        let own_clip = attr(tag, "clip-path").and_then(|c| self.clip_region(c, &m));
+        let clip_here: Option<Vec<Contour>> = match (clip, own_clip) {
+            (Some(outer), Some(inner)) => Some(clip_intersect(outer, &inner)),
+            (Some(outer), None) => Some(outer.to_vec()),
+            (None, Some(inner)) => Some(inner),
+            (None, None) => None,
+        };
+        let clip_ref = clip_here.as_deref();
+
+        match el.name.as_str() {
+            "g" | "a" | "svg" | "switch" => {
+                for c in &el.children {
+                    self.render(c, m, fill, clip_ref);
+                }
+            }
+            // Definitions and non-geometry: only rendered when referenced.
+            "defs" | "symbol" | "clippath" | "mask" | "pattern" | "marker" | "lineargradient"
+            | "radialgradient" | "style" | "title" | "desc" | "metadata" | "filter" => {}
+            "use" => {
+                let href = attr(tag, "href").or_else(|| attr(tag, "xlink:href"));
+                if let Some(target) = href.and_then(|h| self.ids.get(h.trim_start_matches('#')).copied()) {
+                    // The <use> offset x/y is an extra translation, applied after the use's own transform.
+                    let um = m.then(&Aff::translate(num_attr(tag, "x"), num_attr(tag, "y")));
+                    // A referenced <symbol>/<svg> renders its children; anything else renders itself.
+                    if matches!(target.name.as_str(), "symbol" | "svg") {
+                        for c in &target.children {
+                            self.render(c, um, fill, clip_ref);
+                        }
+                    } else {
+                        self.render(target, um, fill, clip_ref);
                     }
                 }
             }
-            "line" => {
-                push_group(color, vec![map(vec![
-                    pos2(num_attr(tag, "x1"), num_attr(tag, "y1")),
-                    pos2(num_attr(tag, "x2"), num_attr(tag, "y2")),
-                ])]);
+            "path" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "line" => {
+                let stroke = self.resolve(tag, "stroke", None);
+                let color = fill.or(stroke).unwrap_or([0, 0, 0]);
+                let mut cs = self.leaf_contours(el, &m);
+                if let Some(region) = clip_ref {
+                    cs = clip_intersect(&cs, region);
+                }
+                self.push_group(color, cs);
             }
-            _ => {}
+            _ => {
+                // Unknown container: recurse so wrapped geometry is not lost.
+                for c in &el.children {
+                    self.render(c, m, fill, clip_ref);
+                }
+            }
+        }
+        self.depth -= 1;
+    }
+}
+
+/// Intersect subject contours with a clip region, treating every contour as a closed polygon
+/// (open stroke paths are closed for the clip). The region is the union of its contours.
+fn clip_intersect(subject: &[Contour], region: &[Contour]) -> Vec<Contour> {
+    use geo::BooleanOps;
+    let subj = to_multi(subject);
+    let clip = to_multi(region);
+    if subj.0.is_empty() || clip.0.is_empty() {
+        return Vec::new();
+    }
+    from_multi(&subj.intersection(&clip))
+}
+
+/// Read an SVG document into cut outlines grouped by fill colour (Design-Space style), each group a
+/// `(colour, contours)` pair in first-seen order. Paths (all command types incl. arcs), rect (with
+/// `rx`/`ry` rounding), circle, ellipse, polygon, polyline and line are honoured, as are per-element
+/// and nested `<g>` `transform` and `fill` attributes, `<defs>`/`<symbol>` + `<use href>` instancing,
+/// `<style>` class/id/element selectors, and `clip-path` (closed-region intersection). A gradient or
+/// pattern fill is approximated by its first stop colour. Elements with no fill fall back to their
+/// stroke colour, then black. Curves are flattened to a tolerance derived from the document scale.
+pub fn parse_svg_layers(text: &str) -> Vec<([u8; 3], Vec<Contour>)> {
+    let ipu = svg_inches_per_unit(text).unwrap_or(1.0 / 96.0).max(1e-6);
+    let tol = (0.004 / ipu).clamp(1e-3, 50.0);
+    let roots = parse_xml(text);
+    // Index every element that carries an id, for <use>/clip-path/gradient references.
+    let mut ids: std::collections::HashMap<String, &El> = std::collections::HashMap::new();
+    fn index_ids<'a>(el: &'a El, ids: &mut std::collections::HashMap<String, &'a El>) {
+        if let Some(id) = attr(&el.tag, "id") {
+            ids.entry(id.to_string()).or_insert(el);
+        }
+        for c in &el.children {
+            index_ids(c, ids);
         }
     }
-    groups
+    for r in &roots {
+        index_ids(r, &mut ids);
+    }
+    let mut reader = SvgReader {
+        ids,
+        css: collect_css(text),
+        tol,
+        groups: Vec::new(),
+        index: std::collections::HashMap::new(),
+        depth: 0,
+    };
+    for r in &roots {
+        reader.render(r, Aff::ID, None, None);
+    }
+    reader.groups
 }
 
 /// A single property from an element's `style="k:v;…"` attribute (e.g. `fill`, `stroke`).
@@ -1804,6 +2135,86 @@ mod tests {
         assert_eq!(l.len(), 2);
         assert!(l.iter().any(|(c, _)| *c == [0x11, 0x22, 0x33]), "inherited group fill");
         assert!(l.iter().any(|(c, _)| *c == [0x44, 0x55, 0x66]), "own fill overrides group");
+    }
+
+    #[test]
+    fn use_instances_a_defined_shape() {
+        // A rect defined in <defs> is placed twice via <use> at different offsets.
+        let svg = "<svg viewBox='0 0 100 100'>\
+            <defs><rect id='box' x='0' y='0' width='10' height='10' fill='red'/></defs>\
+            <use href='#box' x='0' y='0'/>\
+            <use href='#box' x='40' y='20'/></svg>";
+        let layers = parse_svg_layers(svg);
+        // Both instances are red and merge into one layer, with two contours.
+        assert_eq!(layers.len(), 1, "one colour");
+        assert_eq!(layers[0].0, [255, 0, 0]);
+        assert_eq!(layers[0].1.len(), 2, "two placed instances");
+        // The defs template itself is not drawn directly (only via use): two boxes, not three.
+        let (min, max) = bb(&layers[0].1);
+        assert!(near(min.x, 0.0, 0.1) && near(max.x, 50.0, 0.1) && near(max.y, 30.0, 0.1), "spans both uses: {min:?} {max:?}");
+    }
+
+    #[test]
+    fn use_of_symbol_renders_children() {
+        let svg = "<svg viewBox='0 0 100 100'>\
+            <symbol id='star'><circle cx='5' cy='5' r='5' fill='#003366'/></symbol>\
+            <use href='#star' x='20' y='20'/></svg>";
+        let layers = parse_svg_layers(svg);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].0, [0x00, 0x33, 0x66]);
+        let (min, max) = bb(&layers[0].1);
+        // circle centre 5,5 + use offset 20,20 → centred near 25,25.
+        assert!(near((min.x + max.x) / 2.0, 25.0, 0.5) && near((min.y + max.y) / 2.0, 25.0, 0.5), "{min:?} {max:?}");
+    }
+
+    #[test]
+    fn css_style_block_applies_fills() {
+        // Fills come from a <style> block: by class, by id, and by element selector.
+        let svg = "<svg viewBox='0 0 100 100'><style>\
+            .a { fill: #ff0000; } #special { fill: rgb(0,0,255); } rect { fill: #00ff00; }\
+            </style>\
+            <rect class='a' x='0' y='0' width='5' height='5'/>\
+            <rect id='special' x='10' y='0' width='5' height='5'/>\
+            <circle cx='50' cy='50' r='4'/></svg>";
+        let layers = parse_svg_layers(svg);
+        // class 'a' wins over the element rule on the first rect; id wins on the second; the circle
+        // has no matching rule so falls back to black.
+        assert!(layers.iter().any(|(c, _)| *c == [255, 0, 0]), "class rule");
+        assert!(layers.iter().any(|(c, _)| *c == [0, 0, 255]), "id rule beats class/element");
+        assert!(layers.iter().any(|(c, _)| *c == [0, 0, 0]), "circle unmatched → black");
+    }
+
+    #[test]
+    fn clip_path_intersects_geometry() {
+        // A 0..10 square clipped to a 0..5 square keeps only the overlap.
+        let svg = "<svg viewBox='0 0 20 20'>\
+            <clipPath id='c'><rect x='0' y='0' width='5' height='5'/></clipPath>\
+            <rect x='0' y='0' width='10' height='10' fill='red' clip-path='url(#c)'/></svg>";
+        let layers = parse_svg_layers(svg);
+        assert_eq!(layers.len(), 1);
+        let (min, max) = bb(&layers[0].1);
+        assert!(near(min.x, 0.0, 0.2) && near(min.y, 0.0, 0.2), "clip min {min:?}");
+        assert!(near(max.x, 5.0, 0.2) && near(max.y, 5.0, 0.2), "clipped to 0..5: {max:?}");
+    }
+
+    #[test]
+    fn gradient_fill_uses_first_stop_colour() {
+        // A url(#grad) fill resolves to the gradient's first stop, not black.
+        let svg = "<svg viewBox='0 0 10 10'>\
+            <defs><linearGradient id='grad'>\
+            <stop offset='0' stop-color='#ff8800'/><stop offset='1' stop-color='#0000ff'/>\
+            </linearGradient></defs>\
+            <rect x='0' y='0' width='10' height='10' fill='url(#grad)'/></svg>";
+        let layers = parse_svg_layers(svg);
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].0, [0xff, 0x88, 0x00], "dominant/first stop colour");
+    }
+
+    #[test]
+    fn defs_are_not_drawn_directly() {
+        // Geometry inside <defs> only appears when referenced; here nothing references it.
+        let svg = "<svg viewBox='0 0 10 10'><defs><rect id='x' x='0' y='0' width='5' height='5' fill='red'/></defs></svg>";
+        assert!(parse_svg_layers(svg).is_empty(), "unreferenced defs produce no cut geometry");
     }
 
     #[test]
