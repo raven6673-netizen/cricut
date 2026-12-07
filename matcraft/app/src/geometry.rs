@@ -1173,7 +1173,7 @@ impl<'a> SvgReader<'a> {
         // A clip-path on this element narrows the region for it and its subtree.
         let own_clip = attr(tag, "clip-path").and_then(|c| self.clip_region(c, &m));
         let clip_here: Option<Vec<Contour>> = match (clip, own_clip) {
-            (Some(outer), Some(inner)) => Some(clip_intersect(outer, &inner)),
+            (Some(outer), Some(inner)) => Some(clip_intersect(outer, &inner, self.tol)),
             (Some(outer), None) => Some(outer.to_vec()),
             (None, Some(inner)) => Some(inner),
             (None, None) => None,
@@ -1209,7 +1209,7 @@ impl<'a> SvgReader<'a> {
                 let color = fill.or(stroke).unwrap_or([0, 0, 0]);
                 let mut cs = self.leaf_contours(el, &m);
                 if let Some(region) = clip_ref {
-                    cs = clip_intersect(&cs, region);
+                    cs = clip_intersect(&cs, region, self.tol);
                 }
                 self.push_group(color, cs);
             }
@@ -1226,7 +1226,12 @@ impl<'a> SvgReader<'a> {
 
 /// Intersect subject contours with a clip region, treating every contour as a closed polygon
 /// (open stroke paths are closed for the clip). The region is the union of its contours.
-fn clip_intersect(subject: &[Contour], region: &[Contour]) -> Vec<Contour> {
+///
+/// A boolean intersection leaves hair-thin sliver polygons wherever a subject edge runs almost
+/// along a clip edge; those are numerical noise, not geometry, so rings whose mean width
+/// (`2·area / perimeter`) falls below the flattening tolerance `tol` are dropped rather than
+/// emitted as spurious cut outlines.
+fn clip_intersect(subject: &[Contour], region: &[Contour], tol: f32) -> Vec<Contour> {
     use geo::BooleanOps;
     let subj = to_multi(subject);
     let clip = to_multi(region);
@@ -1234,6 +1239,30 @@ fn clip_intersect(subject: &[Contour], region: &[Contour]) -> Vec<Contour> {
         return Vec::new();
     }
     from_multi(&subj.intersection(&clip))
+        .into_iter()
+        .filter(|c| !is_sliver(c, tol))
+        .collect()
+}
+
+/// True when a closed ring is thinner, on average, than `tol`: its mean width `2·area / perimeter`
+/// is below the flattening tolerance, so it is edge-coincidence noise from a clip intersection.
+fn is_sliver(c: &[Pos2], tol: f32) -> bool {
+    if c.len() < 3 {
+        return true;
+    }
+    let mut area2 = 0.0f32; // twice the signed area (shoelace)
+    let mut perim = 0.0f32;
+    for i in 0..c.len() {
+        let a = c[i];
+        let b = c[(i + 1) % c.len()];
+        area2 += a.x * b.y - b.x * a.y;
+        perim += (b - a).length();
+    }
+    if perim <= f32::EPSILON {
+        return true;
+    }
+    let area = area2.abs() * 0.5;
+    (2.0 * area / perim) < tol
 }
 
 /// Read an SVG document into cut outlines grouped by fill colour (Design-Space style), each group a
@@ -2195,6 +2224,37 @@ mod tests {
         let (min, max) = bb(&layers[0].1);
         assert!(near(min.x, 0.0, 0.2) && near(min.y, 0.0, 0.2), "clip min {min:?}");
         assert!(near(max.x, 5.0, 0.2) && near(max.y, 5.0, 0.2), "clipped to 0..5: {max:?}");
+    }
+
+    #[test]
+    fn clip_slivers_are_dropped() {
+        // A clip whose edge runs exactly along the subject's edge leaves a hair-thin sliver along
+        // the seam; it must not survive as a spurious outline. The real overlap is kept.
+        let subject = vec![vec![
+            pos2(0.0, 0.0),
+            pos2(10.0, 0.0),
+            pos2(10.0, 10.0),
+            pos2(0.0, 10.0),
+        ]];
+        // Clip region = the real overlap (0..5 square) plus a 10-long, 0.0005-thin strip hugging the
+        // top edge. The strip intersects the subject only as a sliver.
+        let region = vec![
+            vec![pos2(0.0, 0.0), pos2(5.0, 0.0), pos2(5.0, 5.0), pos2(0.0, 5.0)],
+            vec![
+                pos2(0.0, 9.9995),
+                pos2(10.0, 9.9995),
+                pos2(10.0, 10.0),
+                pos2(0.0, 10.0),
+            ],
+        ];
+        let kept = clip_intersect(&subject, &region, 0.01);
+        // Only the 5×5 overlap remains; the 0.0005-thin strip is filtered out.
+        assert_eq!(kept.len(), 1, "sliver strip dropped, overlap kept: {kept:?}");
+        let (min, max) = bb(&kept);
+        assert!(near(max.x, 5.0, 0.2) && near(max.y, 5.0, 0.2), "overlap bounds {min:?}..{max:?}");
+        // The helper itself: a thin ring is a sliver, a fat one is not.
+        assert!(is_sliver(&[pos2(0.0, 0.0), pos2(10.0, 0.0), pos2(10.0, 0.0005), pos2(0.0, 0.0005)], 0.01));
+        assert!(!is_sliver(&[pos2(0.0, 0.0), pos2(5.0, 0.0), pos2(5.0, 5.0), pos2(0.0, 5.0)], 0.01));
     }
 
     #[test]
