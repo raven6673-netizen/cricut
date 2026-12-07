@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="4in" height="4in" viewBox="0 0 200 200">
+  <style>
+    .leaf { fill: #3a9d23; }
+    .berry { fill: #c62828; }
+    #stem { fill: #6d4c1b; }
+    rect { fill: #888888; }
+  </style>
+  <rect id="stem" x="95" y="70" width="10" height="90"/>
+  <circle class="leaf" cx="70" cy="80" r="28"/>
+  <circle class="leaf" cx="130" cy="80" r="28"/>
+  <circle class="berry" cx="100" cy="55" r="16"/>
+  <rect x="40" y="160" width="120" height="14"/>
+</svg>

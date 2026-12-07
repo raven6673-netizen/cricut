@@ -151,6 +151,8 @@ const MAT_GAP: f32 = 0.25;
 const BASE_PPI: f32 = 48.0;
 /// Width of the rulers along the canvas edges, in pixels.
 const RULER: f32 = 24.0;
+/// Chord tolerance (design inches) for flattening pen-tool curves into a cut-ready polyline.
+const PEN_FLATTEN_TOL: f32 = 0.004;
 /// Where a project's design area starts on the canvas (inches): a quarter inch in from the
 /// mat's corner, where it lands on the mat when the layout is kept.
 const DESIGN_AREA_ORIGIN: Pos2 = pos2(0.25, 0.25);
@@ -590,6 +592,67 @@ enum Drag {
     Marquee,
 }
 
+/// Which pointer tool the canvas is in. Select is the normal move/resize/rotate editor; Pen draws a
+/// new path by placing anchors; Node edits the anchors of the selected path.
+#[derive(Clone, Copy, PartialEq)]
+enum CanvasTool {
+    Select,
+    Pen,
+    Node,
+}
+
+/// One anchor of a pen path, in design inches. `handle` is the outgoing Bézier control offset of a
+/// smooth point (dragged out while placing); a corner point has `None`. The incoming handle is the
+/// mirror `-handle`, so a smooth point is symmetric (the usual pen behaviour).
+#[derive(Clone, Copy)]
+struct PenAnchor {
+    p: Pos2,
+    handle: Option<Vec2>,
+}
+
+/// A pen path being drawn. Anchors are committed one click at a time; the path becomes an Item when
+/// the user closes it (clicks the first anchor) or finishes (Enter / double-click / switch tool).
+struct PenDraft {
+    anchors: Vec<PenAnchor>,
+    /// True once the ring is closed back to the first anchor.
+    closed: bool,
+}
+
+impl PenDraft {
+    /// Flatten the placed anchors to a single contour in design inches. Segments between two points
+    /// use a cubic when either end has a handle, else a straight line.
+    fn to_contour(&self, tol: f32) -> Contour {
+        let n = self.anchors.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let mut out: Contour = vec![self.anchors[0].p];
+        let last = if self.closed { n } else { n - 1 };
+        for i in 0..last {
+            let a = self.anchors[i];
+            let b = self.anchors[(i + 1) % n];
+            match (a.handle, b.handle) {
+                (None, None) => out.push(b.p),
+                (ho, hi) => {
+                    let c1 = a.p + ho.unwrap_or(Vec2::ZERO);
+                    let c2 = b.p - hi.unwrap_or(Vec2::ZERO);
+                    geometry::flatten_cubic_pub(&mut out, a.p, c1, c2, b.p, tol);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A node-edit drag in progress: which selected item, contour and point is being moved. When the
+/// contour is closed (first == last point) the partner endpoint is kept in step.
+#[derive(Clone, Copy)]
+struct NodeDrag {
+    item: usize,
+    contour: usize,
+    point: usize,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum AlignHow {
     Left,
@@ -798,6 +861,12 @@ pub struct App {
     textures: HashMap<u64, TextureHandle>,
     image_import: Option<ImageImport>,
     offset_tool: Option<OffsetTool>,
+    /// The active pointer tool on the canvas (select / pen / node editing).
+    canvas_tool: CanvasTool,
+    /// A pen path being drawn, if any.
+    pen: Option<PenDraft>,
+    /// A node being dragged in node-edit mode, if any.
+    node_drag: Option<NodeDrag>,
     contour_item: Option<usize>,
     text_edit: Option<TextEditing>,
     font_picker: Option<FontPicker>,
@@ -967,6 +1036,9 @@ impl App {
             textures: HashMap::new(),
             image_import: None,
             offset_tool: None,
+            canvas_tool: CanvasTool::Select,
+            pen: None,
+            node_drag: None,
             contour_item: None,
             text_edit: None,
             font_picker: None,
@@ -1224,6 +1296,32 @@ impl App {
         self.cut_done_ready = done;
     }
 
+    /// Seed the Design canvas with the Pen tool active and a half-drawn path, for `--pen-demo`
+    /// screenshots (the screenshot harness can't drive the pointer).
+    pub fn demo_pen(&mut self) {
+        self.screen = Screen::Design;
+        self.drawer = Drawer::None;
+        self.canvas_tool = CanvasTool::Pen;
+        self.pen = Some(PenDraft {
+            anchors: vec![
+                PenAnchor { p: pos2(1.5, 3.0), handle: None },
+                PenAnchor { p: pos2(3.2, 1.4), handle: Some(vec2(1.0, 0.2)) },
+                PenAnchor { p: pos2(5.4, 2.6), handle: None },
+                PenAnchor { p: pos2(4.2, 4.6), handle: None },
+            ],
+            closed: false,
+        });
+    }
+
+    /// Seed the Design canvas with a path selected and the Node tool active, for `--node-demo`.
+    pub fn demo_nodes(&mut self) {
+        self.screen = Screen::Design;
+        self.drawer = Drawer::None;
+        let it = Item::new("Path", ShapeKind::Star.unit_contours(), pos2(1.5, 1.5), vec2(3.0, 3.0), Color32::BLACK);
+        self.push_and_select(it);
+        self.canvas_tool = CanvasTool::Node;
+    }
+
     fn add_sample(&mut self) {
         let heart = Item::new("Heart", ShapeKind::Heart.unit_contours(), pos2(1.0, 1.0), vec2(3.0, 2.7), PALETTE[0]);
         let mut star = Item::new("Star", ShapeKind::Star.unit_contours(), pos2(4.8, 1.2), vec2(2.6, 2.5), PALETTE[2]);
@@ -1316,6 +1414,90 @@ impl App {
             it.color = [0x55, 0x55, 0x55];
         }
         self.push_and_select(it);
+    }
+
+    /// Switch canvas tool, committing any in-progress pen path and dropping node-edit state first.
+    fn set_canvas_tool(&mut self, tool: CanvasTool) {
+        if self.canvas_tool == CanvasTool::Pen && tool != CanvasTool::Pen {
+            self.commit_pen();
+        }
+        self.node_drag = None;
+        self.canvas_tool = tool;
+        if tool == CanvasTool::Pen {
+            self.status = "Pen: click to place points, drag to curve, click the first point (or press Enter) to finish.".into();
+        } else if tool == CanvasTool::Node {
+            self.status = "Nodes: drag a point to move it, double-click to delete, click an edge to add a point.".into();
+        } else {
+            self.status.clear();
+        }
+    }
+
+    /// Turn the current pen draft into a new Item (black, project's default operation) and select it.
+    /// Short or empty drafts are discarded.
+    fn commit_pen(&mut self) {
+        let Some(draft) = self.pen.take() else { return };
+        let contour = draft.to_contour(PEN_FLATTEN_TOL);
+        if contour.len() < 2 {
+            return;
+        }
+        let (min, _) = geometry::bounds(contour.iter().copied());
+        let (unit, size) = geometry::normalise(&[contour]);
+        self.snapshot();
+        let mut it = Item::new("Path", unit, min, size, self.next_color());
+        it.op = self.default_op();
+        self.push_and_select(it);
+        self.status = "Path added.".into();
+    }
+
+    /// Delete an anchor of a path (node-edit). Keeps closed rings closed; drops a contour that would
+    /// be left with fewer than two points.
+    fn delete_node(&mut self, item: usize, ci: usize, pi: usize) {
+        let Some(it) = self.items.get_mut(item) else { return };
+        let Some(c) = it.unit.get(ci) else { return };
+        let closed = c.len() > 2 && (c[0] - *c.last().unwrap()).length() < 1e-5;
+        // A closed ring needs at least a triangle (3 distinct + repeat); an open one at least a line.
+        let min_pts = if closed { 4 } else { 2 };
+        if c.len() <= min_pts {
+            return;
+        }
+        self.snapshot();
+        let c = &mut self.items[item].unit[ci];
+        c.remove(pi);
+        if closed {
+            // Deleting the shared endpoint: re-close on the new first point.
+            let last = c.len() - 1;
+            if pi == 0 {
+                c[last] = c[0];
+            } else if pi == c.len() {
+                // removed the old last; make sure the ring still closes
+                c[last] = c[0];
+            }
+        }
+        self.status = "Point deleted.".into();
+    }
+
+    /// Insert an anchor on the nearest edge of a path within a few pixels of `p` (node-edit).
+    /// Returns true if a point was added.
+    fn insert_node_on_edge(&mut self, item: usize, p: Pos2, to_screen: &dyn Fn(Pos2) -> Pos2) -> bool {
+        let Some(it) = self.items.get(item) else { return false };
+        let mut best: Option<(usize, usize, f32, f32)> = None; // (contour, segment start, param t, dist)
+        for (ci, c) in it.unit.iter().enumerate() {
+            for pi in 0..c.len().saturating_sub(1) {
+                let a = to_screen(it.to_world(c[pi]));
+                let b = to_screen(it.to_world(c[pi + 1]));
+                let (t, d) = seg_project(p, a, b);
+                if d < 8.0 && best.map(|x| d < x.3).unwrap_or(true) {
+                    best = Some((ci, pi, t, d));
+                }
+            }
+        }
+        let Some((ci, pi, t, _)) = best else { return false };
+        self.snapshot();
+        let c = &mut self.items[item].unit[ci];
+        let np = c[pi] + (c[pi + 1] - c[pi]) * t;
+        c.insert(pi + 1, np);
+        self.status = "Point added.".into();
+        true
     }
 
     fn add_text_item(&mut self, text: &str, at: Pos2, color: Color32) {
@@ -2975,6 +3157,15 @@ fn draw_item(
 }
 
 /// A small line-drawn icon.
+/// Closest-point parameter `t` (clamped to the segment) and the distance from `p` to segment `a→b`.
+fn seg_project(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
+    let ab = b - a;
+    let len2 = ab.length_sq().max(1e-6);
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    let proj = a + ab * t;
+    (t, (p - proj).length())
+}
+
 fn draw_icon(p: &egui::Painter, c: Pos2, which: &str, col: Color32) {
     let s = Stroke::new(1.8, col);
     match which {
@@ -3008,6 +3199,28 @@ fn draw_icon(p: &egui::Painter, c: Pos2, which: &str, col: Color32) {
         "Compare" => {
             p.rect_stroke(Rect::from_center_size(c + vec2(-5.0, 0.0), vec2(7.0, 16.0)), 1.5, s, StrokeKind::Middle);
             p.rect_stroke(Rect::from_center_size(c + vec2(5.0, 0.0), vec2(7.0, 16.0)), 1.5, s, StrokeKind::Middle);
+        }
+        "Pen" => {
+            // a nib pointing down-left, with a small tip
+            p.add(Shape::convex_polygon(
+                vec![c + vec2(5.0, -8.0), c + vec2(8.0, -5.0), c + vec2(-3.0, 6.0), c + vec2(-6.0, 3.0)],
+                Color32::TRANSPARENT,
+                s,
+            ));
+            p.line_segment([c + vec2(-3.0, 6.0), c + vec2(-6.0, 3.0)], s);
+            p.line_segment([c + vec2(-4.5, 4.5), c + vec2(-7.5, 7.5)], s);
+        }
+        "Nodes" => {
+            // a short curve with square node handles at its ends and middle
+            let arc: Vec<Pos2> = (0..=10).map(|k| {
+                let t = k as f32 / 10.0;
+                c + vec2(-7.0 + 14.0 * t, 5.0 - 10.0 * (t * std::f32::consts::PI).sin().abs())
+            }).collect();
+            p.add(Shape::line(arc, Stroke::new(1.5, col.gamma_multiply(0.7))));
+            for h in [c + vec2(-7.0, 5.0), c + vec2(7.0, 5.0)] {
+                p.rect_filled(Rect::from_center_size(h, vec2(5.0, 5.0)), 1.0, col);
+            }
+            p.circle_stroke(c + vec2(0.0, -4.0), 3.0, s);
         }
         "Undo" | "Redo" => {
             let dir = if which == "Undo" { -1.0 } else { 1.0 };
@@ -3504,6 +3717,17 @@ impl App {
                                 self.status.clear();
                             }
                         }
+                    }
+                    ui.add_space(8.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(48.0, 1.0), Sense::hover());
+                    ui.painter().rect_filled(r, 0.0, BORDER());
+                    ui.add_space(8.0);
+                    // Canvas editing tools: draw a new path (Pen) and edit a path's nodes (Nodes).
+                    if rail_button(ui, "Pen", self.canvas_tool == CanvasTool::Pen).clicked() {
+                        self.set_canvas_tool(if self.canvas_tool == CanvasTool::Pen { CanvasTool::Select } else { CanvasTool::Pen });
+                    }
+                    if rail_button(ui, "Nodes", self.canvas_tool == CanvasTool::Node).clicked() {
+                        self.set_canvas_tool(if self.canvas_tool == CanvasTool::Node { CanvasTool::Select } else { CanvasTool::Node });
                     }
                     ui.add_space(8.0);
                     let (r, _) = ui.allocate_exact_size(vec2(48.0, 1.0), Sense::hover());
@@ -4493,7 +4717,7 @@ impl App {
 
         // selection: a rotated box for one layer, a box around everything for several
         let mut handles: Option<[Pos2; 4]> = None;
-        if !self.selection.is_empty() {
+        if !self.selection.is_empty() && self.canvas_tool == CanvasTool::Select {
             let corners: [Pos2; 5] = if let Some(s) = self.sel_one() {
                 let it = &self.items[s];
                 [pos2(0., 0.), pos2(1., 0.), pos2(1., 1.), pos2(0., 1.), pos2(0., 0.)].map(|u| to_screen(it.to_world(u)))
@@ -4559,6 +4783,83 @@ impl App {
             painter.rect_filled(pill, 10.0, SELECT);
             painter.galley(pill.min + vec2(8.0, 4.0), g, Color32::WHITE);
             handles = Some(hs);
+        }
+
+        // node-edit handles: a square at every anchor of the selected path, plus a faint outline
+        let mut node_handles: Vec<(usize, usize, Pos2)> = Vec::new();
+        if self.canvas_tool == CanvasTool::Node {
+            if let Some(s) = self.sel_one() {
+                let it = &self.items[s];
+                for (ci, c) in it.unit.iter().enumerate() {
+                    let pts: Vec<Pos2> = c.iter().map(|p| to_screen(it.to_world(*p))).collect();
+                    if pts.len() >= 2 {
+                        painter.add(Shape::line(pts.clone(), Stroke::new(1.3, SELECT.gamma_multiply(0.7))));
+                    }
+                    // a closed ring repeats its first point last; don't draw a handle twice
+                    let closed = c.len() > 2 && (c[0] - *c.last().unwrap()).length() < 1e-5;
+                    let count = if closed { c.len() - 1 } else { c.len() };
+                    for pi in 0..count {
+                        let sp = pts[pi];
+                        painter.add(shadow(5, 36).as_shape(Rect::from_center_size(sp, vec2(12.0, 12.0)), CornerRadius::same(3)));
+                        painter.rect_filled(Rect::from_center_size(sp, vec2(9.0, 9.0)), 2.0, SURFACE());
+                        painter.rect_stroke(Rect::from_center_size(sp, vec2(9.0, 9.0)), 2.0, Stroke::new(1.6, SELECT), StrokeKind::Middle);
+                        node_handles.push((ci, pi, sp));
+                    }
+                }
+            } else {
+                let hint = "Select a single path to edit its nodes.";
+                let g = painter.layout_no_wrap(hint.into(), FontId::proportional(12.0), Color32::WHITE);
+                let pill = Rect::from_min_size(pos2(work.center().x - g.size().x / 2.0 - 12.0, work.top() + 12.0), g.size() + vec2(24.0, 10.0));
+                painter.rect_filled(pill, 14.0, INK());
+                painter.galley(pill.min + vec2(12.0, 5.0), g, Color32::WHITE);
+            }
+        }
+
+        // pen-tool preview: the placed anchors, the committed segments, and a rubber-band to the pointer
+        if self.canvas_tool == CanvasTool::Pen {
+            if let Some(draft) = &self.pen {
+                let line = SELECT;
+                let committed = draft.to_contour(PEN_FLATTEN_TOL);
+                let pts: Vec<Pos2> = committed.iter().map(|p| to_screen(*p)).collect();
+                if pts.len() >= 2 {
+                    painter.add(Shape::line(pts, Stroke::new(2.0, line)));
+                }
+                // rubber-band segment from the last anchor to the pointer (open paths only)
+                if !draft.closed {
+                    if let (Some(last), Some(hp)) = (draft.anchors.last(), ui.input(|i| i.pointer.hover_pos())) {
+                        if work.contains(hp) {
+                            painter.line_segment([to_screen(last.p), hp], Stroke::new(1.4, line.gamma_multiply(0.5)));
+                        }
+                    }
+                }
+                for (ai, a) in draft.anchors.iter().enumerate() {
+                    let sp = to_screen(a.p);
+                    // the first anchor is a ring (click it to close); the rest are squares
+                    if ai == 0 && !draft.closed && draft.anchors.len() > 1 {
+                        painter.circle_filled(sp, 6.0, SURFACE());
+                        painter.circle_stroke(sp, 6.0, Stroke::new(1.8, ACCENT));
+                    } else {
+                        painter.rect_filled(Rect::from_center_size(sp, vec2(9.0, 9.0)), 2.0, SURFACE());
+                        painter.rect_stroke(Rect::from_center_size(sp, vec2(9.0, 9.0)), 2.0, Stroke::new(1.6, line), StrokeKind::Middle);
+                    }
+                    if let Some(h) = a.handle {
+                        let hs = to_screen(a.p + h);
+                        let he = to_screen(a.p - h);
+                        painter.line_segment([he, hs], Stroke::new(1.0, line.gamma_multiply(0.6)));
+                        painter.circle_filled(hs, 3.0, line);
+                        painter.circle_filled(he, 3.0, line);
+                    }
+                }
+            }
+            let hint = if self.pen.is_some() {
+                "Click to add a point · drag for a curve · click the first point or Enter to finish · Esc cancels"
+            } else {
+                "Pen: click on the canvas to start a path"
+            };
+            let g = painter.layout_no_wrap(hint.into(), FontId::proportional(12.0), Color32::WHITE);
+            let pill = Rect::from_min_size(pos2(work.center().x - g.size().x / 2.0 - 12.0, work.top() + 12.0), g.size() + vec2(24.0, 10.0));
+            painter.rect_filled(pill, 14.0, INK());
+            painter.galley(pill.min + vec2(12.0, 5.0), g, Color32::WHITE);
         }
 
         // typing into a text layer: a soft box and a blinking cursor
@@ -4695,8 +4996,114 @@ impl App {
         };
         let add_mod = ui.input(|i| i.modifiers.shift || i.modifiers.command);
 
+        // Pan (space/middle/right drag) always works; it also lets the normal drag path handle panning
+        // while a tool is active. Otherwise the Pen and Node tools take over pointer input.
+        let pan_mode = ui.input(|i| i.pointer.middle_down() || i.pointer.secondary_down() || i.key_down(Key::Space));
+        let select_mode = self.canvas_tool == CanvasTool::Select || pan_mode;
+
+        // ---- Pen tool: build a new path anchor by anchor ----
+        if self.canvas_tool == CanvasTool::Pen && !pan_mode {
+            if ui.input(|i| i.key_pressed(Key::Enter)) {
+                self.commit_pen();
+            }
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.pen = None;
+                self.status = "Pen cancelled.".into();
+            }
+            if resp.clicked() {
+                if let Some(p) = pointer {
+                    let w = to_world(p);
+                    match self.pen.as_mut() {
+                        None => self.pen = Some(PenDraft { anchors: vec![PenAnchor { p: w, handle: None }], closed: false }),
+                        Some(d) => {
+                            let close = d.anchors.len() >= 3 && d.anchors.first().map(|a| (to_screen(a.p) - p).length() < 10.0).unwrap_or(false);
+                            if close {
+                                d.closed = true;
+                                self.commit_pen();
+                            } else {
+                                d.anchors.push(PenAnchor { p: w, handle: None });
+                            }
+                        }
+                    }
+                }
+            } else if resp.drag_started() {
+                if let Some(p) = pointer {
+                    let w = to_world(p);
+                    self.pen.get_or_insert_with(|| PenDraft { anchors: Vec::new(), closed: false }).anchors.push(PenAnchor { p: w, handle: None });
+                }
+            } else if resp.dragged() {
+                if let (Some(p), Some(d)) = (pointer, self.pen.as_mut()) {
+                    if let Some(a) = d.anchors.last_mut() {
+                        let h = to_world(p) - a.p;
+                        a.handle = (h.length() > 0.015).then_some(h);
+                    }
+                }
+            }
+        }
+
+        // ---- Node tool: move, add and delete anchors of the selected path ----
+        if self.canvas_tool == CanvasTool::Node && !pan_mode {
+            let sel = self.sel_one();
+            let nearest_node = |p: Pos2| -> Option<(usize, usize)> {
+                node_handles
+                    .iter()
+                    .filter(|(_, _, sp)| (*sp - p).length() < 11.0)
+                    .min_by(|a, b| (a.2 - p).length().total_cmp(&(b.2 - p).length()))
+                    .map(|&(ci, pi, _)| (ci, pi))
+            };
+            if resp.double_clicked() {
+                if let (Some(s), Some(p)) = (sel, pointer) {
+                    if let Some((ci, pi)) = nearest_node(p) {
+                        self.delete_node(s, ci, pi);
+                    }
+                }
+            } else if resp.drag_started() {
+                if let Some(p) = pointer {
+                    match sel.and_then(|_| nearest_node(p)).zip(sel) {
+                        Some(((ci, pi), s)) => {
+                            self.snapshot();
+                            self.node_drag = Some(NodeDrag { item: s, contour: ci, point: pi });
+                        }
+                        None => {
+                            if let Some(i) = hit_at(&self.items, to_world(p)) {
+                                self.select(i, false);
+                            }
+                        }
+                    }
+                }
+            } else if resp.dragged() {
+                if let (Some(nd), Some(p)) = (self.node_drag, pointer) {
+                    let u = self.items[nd.item].from_world_pt(to_world(p));
+                    let c = &mut self.items[nd.item].unit[nd.contour];
+                    let closed = c.len() > 2 && (c[0] - *c.last().unwrap()).length() < 1e-5;
+                    let last = c.len() - 1;
+                    c[nd.point] = u;
+                    if closed && nd.point == 0 {
+                        c[last] = u;
+                    } else if closed && nd.point == last {
+                        c[0] = u;
+                    }
+                }
+            } else if resp.clicked() {
+                if let Some(p) = pointer {
+                    if nearest_node(p).is_none() {
+                        // Not on a node: add one on the nearest edge of the selected path, else pick a path.
+                        let inserted = sel.map(|s| self.insert_node_on_edge(s, p, &to_screen)).unwrap_or(false);
+                        if !inserted {
+                            if let Some(i) = hit_at(&self.items, to_world(p)) {
+                                self.select(i, false);
+                            }
+                        }
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                self.node_drag = None;
+            }
+        }
+
         let now = ui.input(|i| i.time);
-        if resp.clicked() {
+        if select_mode && resp.clicked() {
             // while typing, a click inside the text moves the cursor; anywhere else finishes
             if let (Some(ei), Some(p)) = (self.editing_index(), pointer) {
                 let b = self.items[ei].world_bounds();
@@ -4728,7 +5135,7 @@ impl App {
                 }
             }
         }
-        if resp.double_clicked() {
+        if select_mode && resp.double_clicked() {
             // double-click a text layer to type straight into it, with the cursor where you clicked
             if let Some(p) = pointer {
                 if let Some(i) = hit_at(&self.items, to_world(p)).filter(|&i| self.items[i].is_text()) {
@@ -4745,7 +5152,7 @@ impl App {
             }
         }
 
-        if resp.drag_started() {
+        if select_mode && resp.drag_started() {
             let p = pointer.unwrap_or_default();
             let pan_mode = ui.input(|i| i.pointer.middle_down() || i.pointer.secondary_down() || i.key_down(Key::Space));
             self.drag = Drag::None;
@@ -4786,7 +5193,7 @@ impl App {
             self.drag_start = p;
         }
 
-        if resp.dragged() {
+        if select_mode && resp.dragged() {
             let delta = resp.drag_delta();
             let p = pointer.unwrap_or(self.drag_start);
             match self.drag {
@@ -4893,7 +5300,7 @@ impl App {
                 Drag::None => {}
             }
         }
-        if resp.drag_stopped() {
+        if select_mode && resp.drag_stopped() {
             self.snap_guides.clear();
             if self.drag == Drag::Marquee {
                 let r = Rect::from_two_pos(to_world(self.drag_start), to_world(self.marquee_end));
