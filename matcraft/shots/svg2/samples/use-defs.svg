@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="4in" height="4in" viewBox="0 0 200 200">
+  <defs>
+    <rect id="tile" x="0" y="0" width="40" height="40" rx="6" fill="#2d7dd2"/>
+    <symbol id="pin"><circle cx="15" cy="15" r="15" fill="#d64550"/><circle cx="15" cy="15" r="5" fill="#ffffff"/></symbol>
+  </defs>
+  <use href="#tile" x="10" y="10"/>
+  <use href="#tile" x="60" y="10"/>
+  <use href="#tile" x="10" y="60"/>
+  <use xlink:href="#pin" x="110" y="110"/>
+  <use xlink:href="#pin" x="150" y="150"/>
+</svg>

@@ -81,9 +81,22 @@ pub fn cleaned_rgba(p: &Picture, m: &[bool]) -> Vec<u8> {
     out
 }
 
-/// Outlines of the kept parts, in pixel units.
+/// Outlines of the kept parts, in pixel units. The marching-squares trace is polygonal, so each
+/// outline is rounded with corner-preserving smoothing: gentle bends (shark fins, lettering curves,
+/// circles) become smooth while real corners (teeth, letter corners) stay crisp. `smooth` scales
+/// both the simplify tolerance and how hard the rounding is.
 pub fn trace(p: &Picture, m: &[bool], smooth: f32) -> Vec<Contour> {
-    geometry::trace_mask(m, p.w, p.h, smooth.max(0.3))
+    // Simplify just enough to drop the marching-squares staircase (too little leaves wavy edges,
+    // too much turns curves into flat facets), then round, then prune points on the straight runs.
+    let simp = (smooth * 0.66).max(0.4);
+    let raw = geometry::trace_mask(m, p.w, p.h, simp);
+    let iters = (smooth.round() as usize + 1).clamp(2, 4);
+    raw.iter()
+        .map(|c| {
+            let s = geometry::smooth_contour(c, iters, 0.5);
+            geometry::simplify(&s, 0.15)
+        })
+        .collect()
 }
 
 /// An outline around the whole picture's kept parts, a little outside them (the print-then-cut line).
@@ -178,6 +191,46 @@ pub fn kept_colour(p: &Picture, m: &[bool]) -> [u8; 3] {
     }
 }
 
+/// Vectorise a picture into smooth, colour-separated cut layers with the built-in tracer (a Rust
+/// port of Vecline's quantise -> crack-follow -> Schneider Bezier-fit pipeline). The mask picks the
+/// foreground; the background is ignored. Returns `(rgb, contours)` groups in **picture pixels**,
+/// ready to scale like [`trace`]. Errs if nothing traces.
+pub fn vectorize_layers(p: &Picture, m: &[bool]) -> Result<Vec<([u8; 3], Vec<Contour>)>, String> {
+    if p.w == 0 || p.h == 0 {
+        return Err("empty picture".into());
+    }
+    let layers = crate::vectorize::vectorize(&p.rgba, p.w, p.h, m);
+    if layers.iter().all(|(_, c)| c.is_empty()) {
+        return Err("nothing to vectorise".into());
+    }
+    Ok(layers)
+}
+
+
+/// VTracer a picture into a cut-ready, colour-separated SVG (one `<path>` per colour layer), sized
+/// `width_in` inches wide. The viewBox stays in picture pixels so re-importing rescales correctly.
+pub fn vectorize_to_svg(p: &Picture, c: &Cleanup, width_in: f32) -> Result<String, String> {
+    let m = mask(p, c);
+    let layers = vectorize_layers(p, &m)?;
+    let h_in = width_in * p.h as f32 / p.w.max(1) as f32;
+    let mut s = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width_in:.3}in\" height=\"{h_in:.3}in\" viewBox=\"0 0 {} {}\">\n",
+        p.w, p.h
+    );
+    for (col, cs) in &layers {
+        let d: Vec<String> = cs.iter().filter(|c| c.len() > 1).map(|c| geometry::contour_to_d(c, 1.0)).collect();
+        if d.is_empty() {
+            continue;
+        }
+        s.push_str(&format!(
+            "  <path fill=\"#{:02x}{:02x}{:02x}\" fill-rule=\"evenodd\" d=\"{}\"/>\n",
+            col[0], col[1], col[2], d.join(" ")
+        ));
+    }
+    s.push_str("</svg>\n");
+    Ok(s)
+}
+
 /// Turn a picture into SVG text at the given width in inches: traced outlines (cut image), or the
 /// cleaned picture with a cut line around it (print then cut).
 pub fn picture_to_svg(p: &Picture, c: &Cleanup, width_in: f32, print: bool) -> Result<String, String> {
@@ -215,7 +268,8 @@ pub fn file_to_svg(path: &std::path::Path) -> Result<String, String> {
         }
         _ => {
             let p = load(&bytes)?;
-            picture_to_svg(&p, &Cleanup::default(), 4.0, false)
+            // Prefer the colour-separated VTracer vectorisation; fall back to the outline trace.
+            vectorize_to_svg(&p, &Cleanup::default(), 4.0).or_else(|_| picture_to_svg(&p, &Cleanup::default(), 4.0, false))
         }
     }
 }
@@ -380,6 +434,33 @@ mod tests {
         // swapping light and dark moves them to the other half
         let inv = photo_engrave_lines(&rgba, w, h, 2.0, 0.0, true);
         assert!(inv.iter().all(|l| l[0].x >= 19.99 && l[1].x >= 19.99));
+    }
+
+    #[test]
+    fn vtracer_separates_colours() {
+        // Two solid blobs — red left, blue right — on a white field (white corners so the
+        // background is detected and keyed out): VTracer should give two colour layers.
+        let (w, h) = (100u32, 60u32);
+        let img = image::RgbaImage::from_fn(w, h, |x, y| {
+            let inside = (15..45).contains(&y);
+            if inside && (15..40).contains(&x) {
+                image::Rgba([220, 20, 20, 255])
+            } else if inside && (60..85).contains(&x) {
+                image::Rgba([20, 20, 220, 255])
+            } else {
+                image::Rgba([255, 255, 255, 255])
+            }
+        });
+        let p = Picture { w: w as usize, h: h as usize, rgba: img.into_raw() };
+        let m = mask(&p, &Cleanup::default());
+        let layers = vectorize_layers(&p, &m).unwrap();
+        assert_eq!(layers.len(), 2, "one red layer, one blue layer");
+        assert!(layers.iter().any(|(c, _)| c[0] > 150 && c[2] < 100), "a red layer");
+        assert!(layers.iter().any(|(c, _)| c[2] > 150 && c[0] < 100), "a blue layer");
+        // The SVG wrapper is sized in inches and re-parses to two colour layers.
+        let svg = vectorize_to_svg(&p, &Cleanup::default(), 4.0).unwrap();
+        assert!(svg.contains("in\""));
+        assert_eq!(geometry::parse_svg_layers(&svg).len(), 2);
     }
 
     #[test]
