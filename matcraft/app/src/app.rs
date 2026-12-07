@@ -867,6 +867,8 @@ pub struct App {
     pen: Option<PenDraft>,
     /// A node being dragged in node-edit mode, if any.
     node_drag: Option<NodeDrag>,
+    /// Background check for newer commits on GitHub (drives the header "Update available" pill).
+    update: crate::update::UpdateCheck,
     contour_item: Option<usize>,
     text_edit: Option<TextEditing>,
     font_picker: Option<FontPicker>,
@@ -1039,6 +1041,7 @@ impl App {
             canvas_tool: CanvasTool::Select,
             pen: None,
             node_drag: None,
+            update: crate::update::UpdateCheck::start(),
             contour_item: None,
             text_edit: None,
             font_picker: None,
@@ -3394,6 +3397,7 @@ fn menu_item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.pump_machine();
+        self.update.poll();
         let ctx = ui.ctx().clone();
         self.ensure_textures(&ctx);
         self.ensure_engrave();
@@ -3650,6 +3654,31 @@ impl App {
                         if tresp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             let ctx = ui.ctx().clone();
                             self.toggle_dark(&ctx);
+                        }
+                        // "Update available" pill — shown only when GitHub's main branch is ahead of
+                        // the commit this build came from. Click to open the changes on GitHub.
+                        if let Some(info) = self.update.available() {
+                            let (ahead, url) = (info.ahead_by, info.url.clone());
+                            ui.add_space(4.0);
+                            let label = if ahead == 1 { "Update available".to_string() } else { format!("Updates · {ahead} new") };
+                            let g = ui.painter().layout_no_wrap(label, FontId::proportional(12.5), Color32::from_gray(18));
+                            let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 34.0, 30.0), Sense::click());
+                            let hover = resp.hovered();
+                            ui.painter().rect_filled(r, 15.0, if hover { Color32::from_rgb(0xff, 0xcb, 0x45) } else { Color32::from_rgb(0xf4, 0xb4, 0x26) });
+                            // a small download arrow
+                            let ac = pos2(r.left() + 16.0, r.center().y);
+                            let st = Stroke::new(1.8, Color32::from_gray(18));
+                            ui.painter().line_segment([ac + vec2(0.0, -5.0), ac + vec2(0.0, 4.0)], st);
+                            ui.painter().line_segment([ac + vec2(-3.5, 0.5), ac + vec2(0.0, 4.0)], st);
+                            ui.painter().line_segment([ac + vec2(3.5, 0.5), ac + vec2(0.0, 4.0)], st);
+                            ui.painter().galley(pos2(r.left() + 26.0, r.center().y - g.size().y / 2.0), g, Color32::from_gray(18));
+                            let build = crate::update::build_sha();
+                            let short: String = build.chars().take(7).collect();
+                            let branch = crate::update::build_branch();
+                            let tip = format!("main is {ahead} commit(s) ahead of this build ({short} on {branch}).\nClick to see the changes on GitHub.");
+                            if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                            }
                         }
                     });
                     right_start = right.response.rect.left();

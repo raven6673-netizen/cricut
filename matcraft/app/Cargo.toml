@@ -23,6 +23,8 @@ rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serialport = { version = "4", default-features = false }
+# Small blocking HTTP+TLS client, used only to ask GitHub whether newer commits exist (update pill).
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
