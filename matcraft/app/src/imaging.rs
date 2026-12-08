@@ -54,13 +54,22 @@ fn background_colour(p: &Picture) -> [u8; 3] {
 /// Which pixels belong to the design.
 pub fn mask(p: &Picture, c: &Cleanup) -> Vec<bool> {
     let bg = background_colour(p);
+    let lum_of = |px: &[u8]| (px[0] as i32 * 299 + px[1] as i32 * 587 + px[2] as i32 * 114) / 1000;
+    let bg_lum = lum_of(&bg);
+    // When the background is light (the usual white/pale sheet), an anti-aliased interior such as a
+    // letter counter blends toward the background and stays almost as bright as it, yet its hue can
+    // drift far enough that plain colour distance keeps it (e.g. a small "R" bowl reddened by edge
+    // bleed). Also require such a pixel to be meaningfully darker than the background, so those sealed
+    // counters open as real cut-through holes while the saturated artwork (dark red/blue) is kept.
+    let light_bg = bg_lum > 160;
+    const LUM_MARGIN: i32 = 55;
     let mut m = vec![false; p.w * p.h];
     for (i, px) in p.rgba.chunks(4).enumerate() {
         let keep = if px[3] < 40 {
             false
         } else if c.remove_background {
             let d = (px[0] as i32 - bg[0] as i32).abs().max((px[1] as i32 - bg[1] as i32).abs()).max((px[2] as i32 - bg[2] as i32).abs());
-            d > c.tolerance as i32
+            d > c.tolerance as i32 && (!light_bg || bg_lum - lum_of(px) > LUM_MARGIN)
         } else {
             let lum = (px[0] as u32 * 299 + px[1] as u32 * 587 + px[2] as u32 * 114) / 1000;
             lum < c.threshold as u32
