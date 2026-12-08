@@ -76,6 +76,11 @@ pub fn mask(p: &Picture, c: &Cleanup) -> Vec<bool> {
         };
         m[i] = keep != c.invert;
     }
+    // Open sealed/under-opened letter counters so the preview, the trace and the SVG export all agree
+    // on them. Skipped when the selection is inverted, where "holes" are the kept subject instead.
+    if !c.invert {
+        m = crate::vectorize::open_tiny_counters(&m, p.w, p.h);
+    }
     m
 }
 
