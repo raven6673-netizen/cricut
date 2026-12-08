@@ -40,10 +40,6 @@ pub fn vectorize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> Vec<([u8; 3]
     // well under a second at 2x, so the sharper fine-text result is cheap.
     let up = if w.max(h) < 1400 { 2usize } else { 1 };
     let (rgba2, keep2, w2, h2) = if up == 2 { upscale(rgba, keep, w, h, 2) } else { (rgba.to_vec(), keep.to_vec(), w, h) };
-    // Widen tiny enclosed counters (the lower bowl of a small "B", a condensed "R") so they cut as real
-    // holes instead of a hairline that the stroke swallows. Only holes fully surrounded by ink and below
-    // a small area are grown; larger negative spaces and the outer background are untouched.
-    let keep2 = open_tiny_counters(&keep2, w2, h2);
     let inv = 1.0 / up as f32;
 
     let bg = background_color(&rgba2, w2, h2);
@@ -96,12 +92,15 @@ fn upscale(rgba: &[u8], keep: &[bool], w: usize, h: usize, f: usize) -> (Vec<u8>
     (r.into_raw(), k2, nw, nh)
 }
 
-/// Grow small enclosed holes (letter counters) so they trace as clean cut-throughs. A hole is a run of
-/// dropped (`!keep`) pixels that does not reach the image border; such a hole below `MAX_AREA` is
-/// dilated by a few pixels into the surrounding ink. Large interior gaps and the outer background both
+/// Widen enclosed letter counters so they cut as real holes. The light-background mask opens only the
+/// bright core of a small counter (the lower bowl of a "B", a condensed "R") and keeps its anti-aliased
+/// ring as ink, so the counter traces much smaller than it looks in the source — or collapses to a
+/// hairline the stroke swallows. A hole here is a run of dropped (`!keep`) pixels that does not reach the
+/// image border; each such hole below `MAX_AREA` is dilated into the surrounding ink by a fraction of its
+/// own radius, recovering that ring proportionally. Large interior gaps and the outer background both
 /// reach the border, so they are left exactly as they were.
-fn open_tiny_counters(keep: &[bool], w: usize, h: usize) -> Vec<bool> {
-    const MAX_AREA: usize = 150; // only genuinely tiny counters (upscaled pixels)
+pub(crate) fn open_tiny_counters(keep: &[bool], w: usize, h: usize) -> Vec<bool> {
+    const MAX_AREA: usize = 300; // counters only; larger negative spaces reach the border and are skipped
     // Label 4-connected void components, noting which touch the border.
     let n = w * h;
     let mut comp = vec![-1i32; n];
@@ -140,9 +139,14 @@ fn open_tiny_counters(keep: &[bool], w: usize, h: usize) -> Vec<bool> {
     // that rings them, so each seed carries the grow radius for its hole; the dilation runs outward in
     // rounds and each ink pixel opens once, in the first round any seed reaches it.
     let tiny = |id: i32| id >= 0 && !border[id as usize] && areas[id as usize] <= MAX_AREA;
-    // One ring opens a normal counter cleanly; a pinhole (a couple of pixels) needs a second ring to
-    // clear the stroke, but most counters stay one ring so they keep their original relative sizes.
-    let grow_for = |id: i32| -> u8 { if areas[id as usize] <= 12 { 2 } else { 1 } };
+    // The luminance mask opens only the bright core of a counter and keeps its anti-aliased ring as ink,
+    // so every counter traces smaller than it looks in the source. Grow each one back by a fixed
+    // fraction of its own radius (clamped), which recovers that ring proportionally: a pinhole gains a
+    // ring, a roomy bowl gains a few, and relative sizes are preserved.
+    let grow_for = |id: i32| -> u8 {
+        let r = (areas[id as usize] as f32 / std::f32::consts::PI).sqrt();
+        (0.3 * r).round().clamp(1.0, 4.0) as u8
+    };
     // reach[i] = rounds of growth still available at pixel i (0 = not part of a growing hole).
     let mut reach = vec![0u8; n];
     let mut any = false;
@@ -1101,20 +1105,31 @@ mod tests {
         let mut keep = vec![true; w * h];
         keep[5 * w + 5] = false; // the tiny counter
         let out = open_tiny_counters(&keep, w, h);
-        // The 1-pixel hole (area 1 <= 60) grows by 2, so its 4-neighbours and their neighbours open.
+        // A pinhole grows by the minimum one ring, so its 4-neighbours open but not the ring beyond.
         assert!(!out[5 * w + 5], "centre stays open");
         assert!(!out[5 * w + 4] && !out[5 * w + 6], "grows left/right");
         assert!(!out[4 * w + 5] && !out[6 * w + 5], "grows up/down");
-        assert!(!out[5 * w + 3] && !out[5 * w + 7], "grows two steps");
+        assert!(out[5 * w + 3] && out[5 * w + 7], "a pinhole grows only one ring");
         // Corners of the block are far from the hole and stay ink.
         assert!(out[0] && out[w * h - 1], "block edges untouched");
 
+        // A roomy counter grows by more than one ring (a fraction of its radius).
+        let (mw, mh) = (28usize, 28usize);
+        let mut mid = vec![true; mw * mh];
+        for y in 9..19 {
+            for x in 9..19 {
+                mid[y * mw + x] = false; // 10x10 = 100, radius ~5.6 -> grow 2
+            }
+        }
+        let mid_out = open_tiny_counters(&mid, mw, mh);
+        assert!(!mid_out[13 * mw + 7] && !mid_out[13 * mw + 20], "the bowl widened two rings into the ink");
+
         // A large enclosed hole (above MAX_AREA) is left exactly as it is.
-        let (bw, bh) = (20usize, 20usize);
+        let (bw, bh) = (44usize, 44usize);
         let mut big = vec![true; bw * bh];
-        for y in 2..18 {
-            for x in 2..18 {
-                big[y * bw + x] = false; // 16x16 = 256 > MAX_AREA
+        for y in 2..42 {
+            for x in 2..42 {
+                big[y * bw + x] = false; // 40x40 = 1600 > MAX_AREA
             }
         }
         let big_out = open_tiny_counters(&big, bw, bh);
