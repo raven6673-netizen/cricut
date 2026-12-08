@@ -32,10 +32,13 @@ pub fn vectorize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> Vec<([u8; 3]
     if w == 0 || h == 0 {
         return Vec::new();
     }
-    // Trace small sources at 2x so thin strokes and tiny letter counters have enough pixels to
-    // resolve. The 50%-boundary assignment below keeps the upsampled edges clean, and we divide the
-    // result back so contours stay in the original pixel coordinate system.
-    let up = if w.max(h) < 1000 { 2usize } else { 1 };
+    // Trace small and medium sources at 2x so thin strokes and tiny letter counters have enough
+    // pixels to resolve (e.g. the fine text in a stamp or seal). `load` caps imports near 1400 px, so
+    // this upscales essentially every real import to ~2000-2800 px; only an already-large source is
+    // left at 1x. The 50%-boundary assignment below keeps the upsampled edges clean, and we divide the
+    // result back so contours stay in the original pixel coordinate system. A ~1 MP logo traces in
+    // well under a second at 2x, so the sharper fine-text result is cheap.
+    let up = if w.max(h) < 1400 { 2usize } else { 1 };
     let (rgba2, keep2, w2, h2) = if up == 2 { upscale(rgba, keep, w, h, 2) } else { (rgba.to_vec(), keep.to_vec(), w, h) };
     let inv = 1.0 / up as f32;
 
