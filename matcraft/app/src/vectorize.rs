@@ -40,6 +40,10 @@ pub fn vectorize(rgba: &[u8], w: usize, h: usize, keep: &[bool]) -> Vec<([u8; 3]
     // well under a second at 2x, so the sharper fine-text result is cheap.
     let up = if w.max(h) < 1400 { 2usize } else { 1 };
     let (rgba2, keep2, w2, h2) = if up == 2 { upscale(rgba, keep, w, h, 2) } else { (rgba.to_vec(), keep.to_vec(), w, h) };
+    // Widen tiny enclosed counters (the lower bowl of a small "B", a condensed "R") so they cut as real
+    // holes instead of a hairline that the stroke swallows. Only holes fully surrounded by ink and below
+    // a small area are grown; larger negative spaces and the outer background are untouched.
+    let keep2 = open_tiny_counters(&keep2, w2, h2);
     let inv = 1.0 / up as f32;
 
     let bg = background_color(&rgba2, w2, h2);
@@ -90,6 +94,94 @@ fn upscale(rgba: &[u8], keep: &[bool], w: usize, h: usize, f: usize) -> (Vec<u8>
         }
     }
     (r.into_raw(), k2, nw, nh)
+}
+
+/// Grow small enclosed holes (letter counters) so they trace as clean cut-throughs. A hole is a run of
+/// dropped (`!keep`) pixels that does not reach the image border; such a hole below `MAX_AREA` is
+/// dilated by a few pixels into the surrounding ink. Large interior gaps and the outer background both
+/// reach the border, so they are left exactly as they were.
+fn open_tiny_counters(keep: &[bool], w: usize, h: usize) -> Vec<bool> {
+    const MAX_AREA: usize = 150; // only genuinely tiny counters (upscaled pixels)
+    // Label 4-connected void components, noting which touch the border.
+    let n = w * h;
+    let mut comp = vec![-1i32; n];
+    let mut areas: Vec<usize> = Vec::new();
+    let mut border: Vec<bool> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    for s in 0..n {
+        if keep[s] || comp[s] != -1 {
+            continue;
+        }
+        let id = areas.len() as i32;
+        areas.push(0);
+        border.push(false);
+        comp[s] = id;
+        stack.push(s);
+        while let Some(i) = stack.pop() {
+            areas[id as usize] += 1;
+            let (x, y) = (i % w, i / w);
+            if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
+                border[id as usize] = true;
+            }
+            let mut push = |nx: usize, ny: usize, stack: &mut Vec<usize>| {
+                let j = ny * w + nx;
+                if !keep[j] && comp[j] == -1 {
+                    comp[j] = id;
+                    stack.push(j);
+                }
+            };
+            if x > 0 { push(x - 1, y, &mut stack); }
+            if x < w - 1 { push(x + 1, y, &mut stack); }
+            if y > 0 { push(x, y - 1, &mut stack); }
+            if y < h - 1 { push(x, y + 1, &mut stack); }
+        }
+    }
+    // Seed from every small, fully enclosed hole. Smaller holes need to grow more to clear the stroke
+    // that rings them, so each seed carries the grow radius for its hole; the dilation runs outward in
+    // rounds and each ink pixel opens once, in the first round any seed reaches it.
+    let tiny = |id: i32| id >= 0 && !border[id as usize] && areas[id as usize] <= MAX_AREA;
+    // One ring opens a normal counter cleanly; a pinhole (a couple of pixels) needs a second ring to
+    // clear the stroke, but most counters stay one ring so they keep their original relative sizes.
+    let grow_for = |id: i32| -> u8 { if areas[id as usize] <= 12 { 2 } else { 1 } };
+    // reach[i] = rounds of growth still available at pixel i (0 = not part of a growing hole).
+    let mut reach = vec![0u8; n];
+    let mut any = false;
+    for i in 0..n {
+        if tiny(comp[i]) {
+            reach[i] = grow_for(comp[i]);
+            any = true;
+        }
+    }
+    if !any {
+        return keep.to_vec();
+    }
+    let mut out = keep.to_vec();
+    let mut frontier: Vec<usize> = (0..n).filter(|&i| reach[i] > 0).collect();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for &i in &frontier {
+            let r = reach[i];
+            if r == 0 {
+                continue;
+            }
+            let (x, y) = (i % w, i / w);
+            let neigh = [
+                (x > 0).then(|| i - 1),
+                (x < w - 1).then(|| i + 1),
+                (y > 0).then(|| i - w),
+                (y < h - 1).then(|| i + w),
+            ];
+            for j in neigh.into_iter().flatten() {
+                if out[j] {
+                    out[j] = false; // open this ink pixel into the counter
+                    reach[j] = r - 1;
+                    next.push(j);
+                }
+            }
+        }
+        frontier = next;
+    }
+    out
 }
 
 // ---- Colour quantisation ------------------------------------------------------------------
@@ -1001,6 +1093,43 @@ fn flatten_cubic(out: &mut Contour, p0: P, p1: P, p2: P, p3: P, depth: u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_tiny_enclosed_counters_only() {
+        // 11x11 solid block of ink with a single enclosed 1-pixel hole at the centre.
+        let (w, h) = (11usize, 11usize);
+        let mut keep = vec![true; w * h];
+        keep[5 * w + 5] = false; // the tiny counter
+        let out = open_tiny_counters(&keep, w, h);
+        // The 1-pixel hole (area 1 <= 60) grows by 2, so its 4-neighbours and their neighbours open.
+        assert!(!out[5 * w + 5], "centre stays open");
+        assert!(!out[5 * w + 4] && !out[5 * w + 6], "grows left/right");
+        assert!(!out[4 * w + 5] && !out[6 * w + 5], "grows up/down");
+        assert!(!out[5 * w + 3] && !out[5 * w + 7], "grows two steps");
+        // Corners of the block are far from the hole and stay ink.
+        assert!(out[0] && out[w * h - 1], "block edges untouched");
+
+        // A large enclosed hole (above MAX_AREA) is left exactly as it is.
+        let (bw, bh) = (20usize, 20usize);
+        let mut big = vec![true; bw * bh];
+        for y in 2..18 {
+            for x in 2..18 {
+                big[y * bw + x] = false; // 16x16 = 256 > MAX_AREA
+            }
+        }
+        let big_out = open_tiny_counters(&big, bw, bh);
+        assert_eq!(big_out, big, "large interior gaps are not grown");
+
+        // The outer background (reaches the border) is never grown into the shape.
+        let mut framed = vec![false; w * h];
+        for y in 3..8 {
+            for x in 3..8 {
+                framed[y * w + x] = true; // a small ink square surrounded by background
+            }
+        }
+        let framed_out = open_tiny_counters(&framed, w, h);
+        assert_eq!(framed_out, framed, "border-connected background is untouched");
+    }
 
     #[test]
     fn refines_cracks_to_half_coverage() {
