@@ -6,7 +6,7 @@ canvas, image tracing, path operations, computer fonts, printer, offline data) a
 machine program (see MECHANICS.md). The original wasn't run, so its look isn't compared
 picture-for-picture. The same table is in the app under **Compare** in the left tool bar.
 
-Totals: 40 the same, 15 partly, 2 not yet, 5 only in MatCraft (62 features).
+Totals: 41 the same, 14 partly, 2 not yet, 5 only in MatCraft (62 features).
 
 ## Adding and editing designs
 
@@ -34,7 +34,7 @@ Totals: 40 the same, 15 partly, 2 not yet, 5 only in MatCraft (62 features).
 | Contour | Hide/show inner shapes | Same, plus "hide all inner" | Same |
 | Operations | Cut, draw, score, engrave, deboss, wave, perforate, print then cut, guide | Same nine | Same |
 | Colour sync | Panel | Colour per layer plus a Colour Sync panel (move layers or a whole colour) | Same |
-| Pattern fills, warp | Yes | Warp (arch, bulge, wave) with live preview; no pattern fills | Partly |
+| Pattern fills, warp | Yes | 10 patterns or your own picture, two colours, repeat size and angle, on print then cut layers; warp (arch, bulge, wave) with live preview | Same |
 
 ## Home, projects and settings
 

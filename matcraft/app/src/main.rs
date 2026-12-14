@@ -10,6 +10,7 @@ mod geometry;
 mod kwrap;
 mod machine;
 mod materials;
+mod pattern;
 mod update;
 mod vectorize;
 
