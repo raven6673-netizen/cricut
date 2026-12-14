@@ -99,7 +99,8 @@ fn upscale(rgba: &[u8], keep: &[bool], w: usize, h: usize, f: usize) -> (Vec<u8>
 /// image border; each such hole below `MAX_AREA` is dilated into the surrounding ink by a fraction of its
 /// own radius, recovering that ring proportionally. Large interior gaps and the outer background both
 /// reach the border, so they are left exactly as they were.
-pub(crate) fn open_tiny_counters(keep: &[bool], w: usize, h: usize) -> Vec<bool> {
+/// `soft`, when given, limits growth to anti-aliased pixels so solid ink around a hole is never eroded.
+pub(crate) fn open_tiny_counters(keep: &[bool], w: usize, h: usize, soft: Option<&[bool]>) -> Vec<bool> {
     const MAX_AREA: usize = 300; // counters only; larger negative spaces reach the border and are skipped
     // Label 4-connected void components, noting which touch the border.
     let n = w * h;
@@ -176,7 +177,7 @@ pub(crate) fn open_tiny_counters(keep: &[bool], w: usize, h: usize) -> Vec<bool>
                 (y < h - 1).then(|| i + w),
             ];
             for j in neigh.into_iter().flatten() {
-                if out[j] {
+                if out[j] && soft.map_or(true, |s| s[j]) {
                     out[j] = false; // open this ink pixel into the counter
                     reach[j] = r - 1;
                     next.push(j);
@@ -1104,7 +1105,7 @@ mod tests {
         let (w, h) = (11usize, 11usize);
         let mut keep = vec![true; w * h];
         keep[5 * w + 5] = false; // the tiny counter
-        let out = open_tiny_counters(&keep, w, h);
+        let out = open_tiny_counters(&keep, w, h, None);
         // A pinhole grows by the minimum one ring, so its 4-neighbours open but not the ring beyond.
         assert!(!out[5 * w + 5], "centre stays open");
         assert!(!out[5 * w + 4] && !out[5 * w + 6], "grows left/right");
@@ -1121,7 +1122,7 @@ mod tests {
                 mid[y * mw + x] = false; // 10x10 = 100, radius ~5.6 -> grow 2
             }
         }
-        let mid_out = open_tiny_counters(&mid, mw, mh);
+        let mid_out = open_tiny_counters(&mid, mw, mh, None);
         assert!(!mid_out[13 * mw + 7] && !mid_out[13 * mw + 20], "the bowl widened two rings into the ink");
 
         // A large enclosed hole (above MAX_AREA) is left exactly as it is.
@@ -1132,7 +1133,7 @@ mod tests {
                 big[y * bw + x] = false; // 40x40 = 1600 > MAX_AREA
             }
         }
-        let big_out = open_tiny_counters(&big, bw, bh);
+        let big_out = open_tiny_counters(&big, bw, bh, None);
         assert_eq!(big_out, big, "large interior gaps are not grown");
 
         // The outer background (reaches the border) is never grown into the shape.
@@ -1142,7 +1143,7 @@ mod tests {
                 framed[y * w + x] = true; // a small ink square surrounded by background
             }
         }
-        let framed_out = open_tiny_counters(&framed, w, h);
+        let framed_out = open_tiny_counters(&framed, w, h, None);
         assert_eq!(framed_out, framed, "border-connected background is untouched");
     }
 

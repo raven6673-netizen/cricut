@@ -61,25 +61,73 @@ pub fn mask(p: &Picture, c: &Cleanup) -> Vec<bool> {
     // drift far enough that plain colour distance keeps it (e.g. a small "R" bowl reddened by edge
     // bleed). Also require such a pixel to be meaningfully darker than the background, so those sealed
     // counters open as real cut-through holes while the saturated artwork (dark red/blue) is kept.
+    // This only applies to low-chroma tints in small patches (the shape of a bled counter); light but
+    // real artwork such as a yellow or pastel fill is large and/or saturated and must stay.
     let light_bg = bg_lum > 160;
     const LUM_MARGIN: i32 = 55;
-    let mut m = vec![false; p.w * p.h];
+    const TINT_CHROMA: i32 = 90;
+    const TINT_MAX_AREA: usize = 300;
+    let n = p.w * p.h;
+    let mut m = vec![false; n];
+    // tint[i]: kept by colour distance but would be dropped by the luminance test.
+    let mut tint = vec![false; n];
+    // soft[i]: an in-between (anti-aliased) pixel; only these may be opened into a counter below, so
+    // solid strokes around small holes are never eroded.
+    let mut soft = vec![false; n];
     for (i, px) in p.rgba.chunks(4).enumerate() {
         let keep = if px[3] < 40 {
             false
         } else if c.remove_background {
             let d = (px[0] as i32 - bg[0] as i32).abs().max((px[1] as i32 - bg[1] as i32).abs()).max((px[2] as i32 - bg[2] as i32).abs());
-            d > c.tolerance as i32 && (!light_bg || bg_lum - lum_of(px) > LUM_MARGIN)
+            soft[i] = d < 2 * c.tolerance as i32;
+            let chroma = px[0].max(px[1]).max(px[2]) as i32 - px[0].min(px[1]).min(px[2]) as i32;
+            if d > c.tolerance as i32 && light_bg && bg_lum - lum_of(px) <= LUM_MARGIN && chroma < TINT_CHROMA {
+                tint[i] = true;
+            }
+            d > c.tolerance as i32
         } else {
             let lum = (px[0] as u32 * 299 + px[1] as u32 * 587 + px[2] as u32 * 114) / 1000;
+            soft[i] = lum * 2 >= c.threshold as u32;
             lum < c.threshold as u32
         };
-        m[i] = keep != c.invert;
+        m[i] = keep;
+    }
+    // Drop small tint patches (bled counters); restore big ones (real light artwork).
+    let mut seen = vec![false; n];
+    let mut stack = Vec::new();
+    let mut comp = Vec::new();
+    for s in 0..n {
+        if !tint[s] || seen[s] {
+            continue;
+        }
+        comp.clear();
+        seen[s] = true;
+        stack.push(s);
+        while let Some(i) = stack.pop() {
+            comp.push(i);
+            let (x, y) = (i % p.w, i / p.w);
+            for (ok, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < p.w, i + 1), (y > 0, i.wrapping_sub(p.w)), (y + 1 < p.h, i + p.w)] {
+                if ok && tint[j] && !seen[j] {
+                    seen[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        if comp.len() <= TINT_MAX_AREA {
+            for &i in &comp {
+                m[i] = false;
+            }
+        }
+    }
+    if c.invert {
+        for k in m.iter_mut() {
+            *k = !*k;
+        }
     }
     // Open sealed/under-opened letter counters so the preview, the trace and the SVG export all agree
     // on them. Skipped when the selection is inverted, where "holes" are the kept subject instead.
     if !c.invert {
-        m = crate::vectorize::open_tiny_counters(&m, p.w, p.h);
+        m = crate::vectorize::open_tiny_counters(&m, p.w, p.h, Some(&soft));
     }
     m
 }
@@ -503,5 +551,52 @@ mod tests {
         assert_eq!(geometry::parse_svg(&svg).len(), 1);
         let printed = picture_to_svg(&p, &Cleanup::default(), 2.0, true).unwrap();
         assert!(printed.contains("<image"));
+    }
+
+    fn canvas(w: usize, h: usize) -> Picture {
+        Picture { w, h, rgba: [255u8, 255, 255, 255].repeat(w * h) }
+    }
+    fn fill(p: &mut Picture, x0: usize, y0: usize, x1: usize, y1: usize, c: [u8; 3]) {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = (y * p.w + x) * 4;
+                p.rgba[i..i + 3].copy_from_slice(&c);
+            }
+        }
+    }
+
+    #[test]
+    fn mask_keeps_light_saturated_and_large_pastel_artwork() {
+        // A yellow block and a big pale-pink block on white are both real design, not counters.
+        let mut p = canvas(200, 100);
+        fill(&mut p, 10, 10, 90, 90, [255, 214, 0]);
+        fill(&mut p, 110, 10, 190, 90, [255, 190, 200]);
+        let m = mask(&p, &Cleanup::default());
+        assert!(m[50 * 200 + 50], "yellow fill was dropped");
+        assert!(m[50 * 200 + 150], "large pastel fill was dropped");
+    }
+
+    #[test]
+    fn mask_opens_a_small_tinted_counter() {
+        // A black ring whose 6x6 interior is tinted pink by edge bleed should open as a hole.
+        let mut p = canvas(40, 40);
+        fill(&mut p, 10, 10, 26, 26, [0, 0, 0]);
+        fill(&mut p, 15, 15, 21, 21, [255, 185, 185]);
+        let m = mask(&p, &Cleanup::default());
+        assert!(!m[18 * 40 + 18], "tinted counter stayed sealed");
+        assert!(m[12 * 40 + 12], "ring ink was lost");
+    }
+
+    #[test]
+    fn mask_does_not_erode_solid_strokes_around_small_holes() {
+        // A crisp 3px black frame around a white 8x8 hole keeps all of its ink.
+        let mut p = canvas(40, 40);
+        fill(&mut p, 10, 10, 24, 24, [0, 0, 0]);
+        fill(&mut p, 13, 13, 21, 21, [255, 255, 255]);
+        let m = mask(&p, &Cleanup::default());
+        let ink = (10..24).flat_map(|y| (10..24).map(move |x| (x, y))).filter(|&(x, y)| !(13..21).contains(&x) || !(13..21).contains(&y));
+        for (x, y) in ink {
+            assert!(m[y * 40 + x], "frame pixel ({x},{y}) was eroded");
+        }
     }
 }
