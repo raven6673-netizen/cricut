@@ -9,3 +9,6 @@ windows-capture/analysis*/
 # Rust build artifacts
 target/
 target-alt/
+
+# Shipped font library (Google Fonts, ~2.3 GB of font files): downloaded by matcraft/app/fetch-fonts.ps1, not committed
+matcraft/app/fonts/library/

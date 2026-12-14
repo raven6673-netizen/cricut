@@ -179,6 +179,7 @@ impl App {
     /// Start a new project of a kind, from a template (or a blank canvas).
     pub(super) fn start_project(&mut self, kind: ProjectType, template: Option<&str>, size: Vec2) {
         self.finish_text_edit();
+        self.make_room_for_project(None);
         self.snapshot();
         self.items.clear();
         self.selection.clear();
@@ -260,6 +261,11 @@ impl App {
             }
         };
         self.finish_text_edit();
+        if self.make_room_for_project(Some(&path.display().to_string())) {
+            // already open in a tab: that tab is now in front
+            self.screen = Screen::Design;
+            return Ok(());
+        }
         self.snapshot();
         self.items = items;
         for it in &mut self.items {
