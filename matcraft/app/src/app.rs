@@ -844,6 +844,26 @@ enum PreviewView {
     Original,
 }
 
+/// One open project, kept while another tab is in front (Design Space's project tabs). The tab in
+/// front lives in the App's own fields; its slot here is a placeholder until another tab is chosen.
+#[derive(Default)]
+struct ProjectTab {
+    name: String,
+    items: Vec<Item>,
+    undo: Vec<Vec<Item>>,
+    redo: Vec<Vec<Item>>,
+    selection: Vec<usize>,
+    project_path: String,
+    project_type: ProjectType,
+    design_area: Option<DesignArea>,
+    mirror: bool,
+    mat_moves: HashMap<u64, Vec2>,
+    mat_index: usize,
+    zoom: f32,
+    pan: Vec2,
+    last_saved_json: String,
+}
+
 /// The Warp window: how the selection is bent, previewed dashed on the canvas until Apply.
 struct WarpTool {
     style: geometry::WarpStyle,
@@ -900,6 +920,11 @@ pub struct App {
     mat_moves: HashMap<u64, Vec2>,
     /// The block being dragged on the mat preview.
     mat_drag: Option<u64>,
+    /// Open project tabs; `active_tab` is the one in front (its contents are in the fields above).
+    tabs: Vec<ProjectTab>,
+    active_tab: usize,
+    /// A tab waiting for \"close without saving?\" to be answered.
+    closing_tab: Option<usize>,
     text_edit: Option<TextEditing>,
     font_picker: Option<FontPicker>,
     upload_queue: Vec<String>,
@@ -1078,6 +1103,9 @@ impl App {
             colour_sync: false,
             mat_moves: HashMap::new(),
             mat_drag: None,
+            tabs: vec![ProjectTab::default()],
+            active_tab: 0,
+            closing_tab: None,
             text_edit: None,
             font_picker: None,
             upload_queue: Vec::new(),
@@ -1308,6 +1336,27 @@ impl App {
             "offset-sharp" => {
                 self.select_index(1);
                 self.offset_tool = Some(OffsetTool { distance: 0.25, sharp: true });
+            }
+            "pen-font" => {
+                if let Some(it) = self.items.get_mut(2) {
+                    it.text = Some("Hello there".into());
+                    let mut o = it.text_opts.clone().unwrap_or_default();
+                    o.font = "ZnikoSL (single-line)".into();
+                    it.text_opts = Some(o);
+                    it.op = Operation::Draw;
+                    regen_text(it);
+                }
+                self.select_index(2);
+            }
+            "tabs" => {
+                self.project_name = "Shark logo".into();
+                self.new_tab();
+                self.project_name = "Birthday card".into();
+                self.add_shape(ShapeKind::Circle);
+                self.new_tab();
+                self.project_name = "Pen test".into();
+                self.add_text_item("Second tab", pos2(1.0, 1.0), PALETTE[3]);
+                self.switch_tab(1);
             }
             "mat-move" => {
                 self.open_make();
@@ -3811,6 +3860,9 @@ impl eframe::App for App {
         }
 
         self.header(ui);
+        if matches!(self.screen, Screen::Design | Screen::Make) {
+            self.tab_strip(ui);
+        }
         match self.screen {
             Screen::Design => {
                 self.edit_bar(ui, &mut acts);
@@ -3872,6 +3924,7 @@ impl eframe::App for App {
         self.warp_window(&ctx);
         self.contour_window(&ctx);
         self.colour_sync_window(&ctx);
+        self.close_tab_window(&ctx);
 
         for a in acts {
             self.apply(a);
@@ -4632,6 +4685,8 @@ impl App {
                         if f.is_empty() || "built-in ubuntu light".contains(&f) {
                             list.push(String::new());
                         }
+                        // the fonts that ship with MatCraft and ones loaded from files (pen fonts first)
+                        list.extend(fonts::extra_names().into_iter().filter(|n| f.is_empty() || n.to_lowercase().contains(&f) || (f.contains("pen") && fonts::is_single_line(n))));
                         if let Some(fams) = fonts::families() {
                             list.extend(fams.iter().filter(|n| f.is_empty() || n.to_lowercase().contains(&f)).cloned());
                         }
@@ -4708,9 +4763,23 @@ impl App {
                                         if fonts::families().is_none() {
                                             ui.label(RichText::new("Looking for fonts on this computer...").color(MUTED()));
                                         }
-                                        egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
-                                            for (k, name) in list.iter().enumerate() {
-                                                let label = if name.is_empty() { "Built-in (Ubuntu Light)" } else { name.as_str() };
+                                        // only the visible rows are drawn: the list can hold a couple of thousand fonts
+                                        let row_h = 26.0 + ui.spacing().item_spacing.y;
+                                        let mut area = egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]);
+                                        if fp.scroll_to {
+                                            area = area.vertical_scroll_offset((fp.highlight as f32 * row_h - 150.0).max(0.0));
+                                        }
+                                        area.show_rows(ui, 26.0, list.len(), |ui, rows| {
+                                            for k in rows {
+                                                let name = &list[k];
+                                                let pen = fonts::is_single_line(name);
+                                                let label = if name.is_empty() {
+                                                    "Built-in (Ubuntu Light)".to_string()
+                                                } else if pen {
+                                                    format!("✎ {name}")
+                                                } else {
+                                                    name.clone()
+                                                };
                                                 let sel = k == fp.highlight;
                                                 let r = ui.add_sized(
                                                     vec2(ui.available_width(), 26.0),
@@ -4719,17 +4788,25 @@ impl App {
                                                         .stroke(Stroke::NONE)
                                                         .corner_radius(CornerRadius::same(6)),
                                                 );
-                                                if sel && fp.scroll_to {
-                                                    r.scroll_to_me(Some(Align::Center));
-                                                }
                                                 if r.clicked() {
                                                     picked = Some(name.clone());
                                                 }
                                             }
-                                            if list.is_empty() {
-                                                ui.label(RichText::new("No font matches.").color(MUTED()));
-                                            }
                                         });
+                                        if list.is_empty() {
+                                            ui.label(RichText::new("No font matches.").color(MUTED()));
+                                        }
+                                        ui.label(RichText::new(format!("{} fonts", list.len())).size(11.0).color(MUTED()));
+                                        ui.separator();
+                                        ui.label(RichText::new("✎ = writing font: drawn as single lines with a pen").size(11.0).color(MUTED()));
+                                        if ui.button("Load a font file...").on_hover_text("Add a TTF or OTF font (single-line SVG-in-OpenType fonts draw as pen lines)").clicked() {
+                                            if let Some(path) = rfd::FileDialog::new().set_title("Load a font").add_filter("Fonts", &["ttf", "otf"]).pick_file() {
+                                                match fonts::add_user_font(&path) {
+                                                    Ok(name) => picked = Some(name),
+                                                    Err(e) => self.status = e,
+                                                }
+                                            }
+                                        }
                                     });
                             });
                         fp.scroll_to = false;
@@ -4783,6 +4860,15 @@ impl App {
                             self.edit_snapshot_taken = true;
                         }
                         let it = &mut self.items[s];
+                        // picking a writing font makes the layer a pen drawing; leaving one makes it a cut again
+                        let to_pen = fonts::is_single_line(&o.font);
+                        let from_pen = fonts::is_single_line(&before_opts.font);
+                        if to_pen && !from_pen && it.op == Operation::Cut {
+                            it.op = Operation::Draw;
+                            self.status = "Writing font: the layer is now Draw (pen).".into();
+                        } else if from_pen && !to_pen && it.op == Operation::Draw {
+                            it.op = Operation::Cut;
+                        }
                         it.text = Some(text.clone());
                         it.text_opts = Some(o);
                         if text_changed {
@@ -6165,6 +6251,232 @@ impl App {
             }
         } else if !open {
             self.offset_tool = None;
+        }
+    }
+
+    // ------------------------------------------------ project tabs
+
+    /// Take the project in front out of the App's fields (leaving it blank).
+    fn take_front_project(&mut self) -> ProjectTab {
+        ProjectTab {
+            name: std::mem::take(&mut self.project_name),
+            items: std::mem::take(&mut self.items),
+            undo: std::mem::take(&mut self.undo),
+            redo: std::mem::take(&mut self.redo),
+            selection: std::mem::take(&mut self.selection),
+            project_path: std::mem::take(&mut self.project_path),
+            project_type: self.project_type,
+            design_area: self.design_area.take(),
+            mirror: self.mirror,
+            mat_moves: std::mem::take(&mut self.mat_moves),
+            mat_index: self.mat_index,
+            zoom: self.zoom,
+            pan: self.pan,
+            last_saved_json: std::mem::take(&mut self.last_saved_json),
+        }
+    }
+
+    fn put_front_project(&mut self, t: ProjectTab) {
+        self.project_name = t.name;
+        self.items = t.items;
+        self.undo = t.undo;
+        self.redo = t.redo;
+        self.selection = t.selection;
+        self.project_path = t.project_path;
+        self.project_type = t.project_type;
+        self.design_area = t.design_area;
+        self.mirror = t.mirror;
+        self.mat_moves = t.mat_moves;
+        self.mat_index = t.mat_index;
+        self.zoom = if t.zoom > 0.0 { t.zoom } else { 1.0 };
+        self.pan = t.pan;
+        self.last_saved_json = t.last_saved_json;
+    }
+
+    /// Close any open tool on the project in front before it's swapped out.
+    fn settle_front_project(&mut self) {
+        self.finish_text_edit();
+        self.offset_tool = None;
+        self.warp_tool = None;
+        self.contour_item = None;
+        self.pen = None;
+        self.node_drag = None;
+        self.mat_drag = None;
+        self.font_picker = None;
+    }
+
+    /// Bring tab `i` to the front.
+    fn switch_tab(&mut self, i: usize) {
+        if i == self.active_tab || i >= self.tabs.len() {
+            return;
+        }
+        self.settle_front_project();
+        let front = self.take_front_project();
+        self.tabs[self.active_tab] = front;
+        let next = std::mem::take(&mut self.tabs[i]);
+        self.put_front_project(next);
+        self.active_tab = i;
+    }
+
+    /// Open a new blank tab and bring it to the front.
+    fn new_tab(&mut self) {
+        self.settle_front_project();
+        let front = self.take_front_project();
+        self.tabs[self.active_tab] = front;
+        self.tabs.push(ProjectTab::default());
+        self.active_tab = self.tabs.len() - 1;
+        self.project_name = "Untitled project".into();
+        self.project_type = ProjectType::Blank;
+        self.project_path = documents_dir().join("project.matcraft.json").display().to_string();
+        self.zoom = 1.0;
+        self.pan = vec2(RULER + 36.0, RULER + 28.0);
+        self.screen = Screen::Design;
+    }
+
+    /// When a project is about to be opened or started: use a new tab if the one in front already
+    /// holds a design, so it isn't replaced (as Design Space opens projects in tabs). With `path`,
+    /// a tab that already has that file open is brought to the front instead; returns true then.
+    fn make_room_for_project(&mut self, path: Option<&str>) -> bool {
+        if let Some(p) = path {
+            if self.project_path == p && !self.items.is_empty() {
+                return true;
+            }
+            if let Some(i) = self.tabs.iter().position(|t| t.project_path == p && !t.items.is_empty()) {
+                self.switch_tab(i);
+                return true;
+            }
+        }
+        if !self.items.is_empty() {
+            self.new_tab();
+        }
+        false
+    }
+
+    /// Close tab `i` (asks first when its design has unsaved changes).
+    fn close_tab(&mut self, i: usize, force: bool) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        let (items_empty, saved, json) = if i == self.active_tab {
+            (self.items.is_empty(), self.last_saved_json.clone(), self.project_json())
+        } else {
+            let t = &self.tabs[i];
+            let f = projects::ProjectFile { version: 2, name: t.name.clone(), project_type: t.project_type, design_area: t.design_area.clone(), items: t.items.clone() };
+            (t.items.is_empty(), t.last_saved_json.clone(), serde_json::to_string(&f).unwrap_or_default())
+        };
+        if !force && !items_empty && json != saved {
+            self.closing_tab = Some(i);
+            return;
+        }
+        if self.tabs.len() == 1 {
+            // the last tab: just empty it
+            self.settle_front_project();
+            self.items.clear();
+            self.undo.clear();
+            self.redo.clear();
+            self.selection.clear();
+            self.mat_moves.clear();
+            self.project_name = "Untitled project".into();
+            self.last_saved_json.clear();
+            return;
+        }
+        if i == self.active_tab {
+            self.settle_front_project();
+            self.tabs.remove(i);
+            let to = i.min(self.tabs.len() - 1);
+            let next = std::mem::take(&mut self.tabs[to]);
+            self.put_front_project(next);
+            self.active_tab = to;
+        } else {
+            self.tabs.remove(i);
+            if i < self.active_tab {
+                self.active_tab -= 1;
+            }
+        }
+    }
+
+    /// The row of open projects under the header: click to switch, x to close, + for a new one.
+    fn tab_strip(&mut self, ui: &mut Ui) {
+        let mut switch_to = None;
+        let mut close = None;
+        let mut add = false;
+        egui::Panel::top("project-tabs")
+            .exact_size(34.0)
+            .frame(egui::Frame::NONE.fill(BAR_ALT()).stroke(Stroke::new(1.0, BORDER())).inner_margin(Margin::symmetric(10, 4)))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for k in 0..self.tabs.len() {
+                        let front = k == self.active_tab;
+                        let (name, n) = if front {
+                            (self.project_name.clone(), self.items.len())
+                        } else {
+                            let t = &self.tabs[k];
+                            (t.name.clone(), t.items.len())
+                        };
+                        let title = if name.is_empty() { "Untitled project".to_string() } else { name };
+                        let short: String = if title.chars().count() > 26 { title.chars().take(25).collect::<String>() + "…" } else { title.clone() };
+                        let label = short;
+                        egui::Frame::NONE
+                            .fill(if front { SURFACE() } else { Color32::TRANSPARENT })
+                            .stroke(Stroke::new(1.0, if front { BORDER() } else { Color32::TRANSPARENT }))
+                            .corner_radius(8)
+                            .inner_margin(Margin::symmetric(8, 2))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let r = ui.add(egui::Label::new(RichText::new(label).size(12.5).color(if front { INK() } else { MUTED() })).sense(Sense::click()));
+                                    if r.on_hover_text(format!("{title} ({n} layer(s))")).clicked() {
+                                        switch_to = Some(k);
+                                    }
+                                    if ui.add(egui::Button::new(RichText::new("×").size(13.0).color(MUTED())).frame(false)).on_hover_text("Close this project").clicked() {
+                                        close = Some(k);
+                                    }
+                                });
+                            });
+                    }
+                    if ui.add(egui::Button::new(RichText::new("+").size(15.0)).frame(false)).on_hover_text("New project in a new tab").clicked() {
+                        add = true;
+                    }
+                });
+            });
+        if let Some(k) = switch_to {
+            self.switch_tab(k);
+        }
+        if let Some(k) = close {
+            self.close_tab(k, false);
+        }
+        if add {
+            self.new_tab();
+        }
+    }
+
+    fn close_tab_window(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.closing_tab else { return };
+        let name = if i == self.active_tab { self.project_name.clone() } else { self.tabs.get(i).map(|t| t.name.clone()).unwrap_or_default() };
+        let mut choice = None;
+        egui::Window::new(RichText::new("Close project?").strong())
+            .collapsible(false)
+            .resizable(false)
+            .default_pos(ctx.content_rect().center() + vec2(-170.0, -80.0))
+            .show(ctx, |ui| {
+                ui.label(format!("\"{name}\" has changes that aren't saved. Close it anyway?"));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, "Keep it open").clicked() {
+                        choice = Some(false);
+                    }
+                    if ui.add(egui::Button::new(RichText::new("Close without saving").color(Color32::WHITE)).fill(DANGER)).clicked() {
+                        choice = Some(true);
+                    }
+                });
+            });
+        match choice {
+            Some(true) => {
+                self.closing_tab = None;
+                self.close_tab(i, true);
+            }
+            Some(false) => self.closing_tab = None,
+            None => {}
         }
     }
 

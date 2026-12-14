@@ -6,7 +6,7 @@ canvas, image tracing, path operations, computer fonts, printer, offline data) a
 machine program (see MECHANICS.md). The original wasn't run, so its look isn't compared
 picture-for-picture. The same table is in the app under **Compare** in the left tool bar.
 
-Totals: 39 the same, 14 partly, 4 not yet, 5 only in MatCraft (62 features).
+Totals: 40 the same, 15 partly, 2 not yet, 5 only in MatCraft (62 features).
 
 ## Adding and editing designs
 
@@ -69,7 +69,7 @@ article itself was behind a bot check and couldn't be read).
 | Letter / line spacing, alignment | Yes | Yes | Same |
 | Curve | Yes | Yes | Same |
 | Ungroup | To letters or lines | To letters, or to lines that stay editable text | Same |
-| Writing fonts for pens | Yes | Outline fonts only | Not yet |
+| Writing fonts for pens | Yes | ZnikoSL single-line font built in, plus single-line fonts you load; no large library | Partly |
 
 ## Images
 
@@ -100,5 +100,5 @@ article itself was behind a bot check and couldn't be read).
 | Actually cutting a design | Yes | Cuts and draws each mat, several tools, Stop, mat load/unload | Same |
 | Firmware, calibration | Yes | No (so no bricking "updates" either) | Not yet |
 | Activation / deactivation lock | Serial checked against a disabled list in the software | None: works with any machine on the link | Only here |
-| Project tabs | Yes | One project at a time | Not yet |
+| Project tabs | Yes | Tabs: new, switch, close (asks if unsaved); projects open in a new tab | Same |
 | Computers, account | Windows/macOS, account | Linux + Windows, no account | Only here |

@@ -1336,6 +1336,37 @@ pub fn contour_to_d(c: &Contour, scale: f32) -> String {
 
 // ---------------------------------------------------------------- Text outlines
 
+/// The pen strokes of a single-line glyph, in font units with y down (SVG's own axes), from an
+/// OpenType SVG table whose paths are unfilled strokes. None for ordinary (outline) glyphs.
+fn single_line_glyph(face: &ttf_parser::Face, gid: ttf_parser::GlyphId) -> Option<Vec<Contour>> {
+    let svg = face.glyph_svg_image(gid)?;
+    if svg.data.starts_with(&[0x1f, 0x8b]) {
+        return None; // gzip-compressed SVG documents aren't read
+    }
+    let doc = std::str::from_utf8(svg.data).ok()?;
+    if !(doc.contains("fill:none") || doc.contains("fill=\"none\"")) {
+        return None;
+    }
+    // when one SVG document holds several glyphs, take the element with this glyph's id
+    let id = format!("id=\"glyph{}\"", gid.0);
+    let scope = match doc.find(&id) {
+        Some(at) if svg.glyphs_range().start() != svg.glyphs_range().end() => &doc[at..],
+        _ => doc,
+    };
+    let mut out = Vec::new();
+    let mut rest = scope;
+    while let Some(at) = rest.find(" d=\"") {
+        let tail = &rest[at + 4..];
+        let Some(end) = tail.find('"') else { break };
+        out.extend(parse_path_d_tf(&tail[..end], &Aff::ID, 1.0).into_iter().filter(|c| c.len() > 1));
+        rest = &tail[end..];
+        if svg.glyphs_range().start() != svg.glyphs_range().end() && rest.starts_with("\"/></g>") {
+            break;
+        }
+    }
+    Some(out)
+}
+
 struct OutlineSink {
     contours: Vec<Contour>,
     cur: Contour,
@@ -1468,13 +1499,21 @@ pub fn layout_text_full(text: &str, font_data: &[u8], face_index: u32, o: &TextO
                 }
             }
             carets.push((li, x));
-            let mut sink = OutlineSink { contours: Vec::new(), cur: Vec::new(), pen: Pos2::ZERO, origin_x: x, scale };
-            let _ = face.outline_glyph(gid, &mut sink);
-            if sink.cur.len() > 1 {
-                let c = std::mem::take(&mut sink.cur);
-                sink.contours.push(c);
-            }
-            let mut glyph = sink.contours;
+            let strokes = single_line_glyph(&face, gid);
+            let single = strokes.is_some();
+            let mut glyph = match strokes {
+                // a writing font: the glyph's pen strokes, one open line each
+                Some(strokes) => strokes.into_iter().map(|c| c.into_iter().map(|p| pos2(x + p.x * scale, p.y * scale)).collect()).collect(),
+                None => {
+                    let mut sink = OutlineSink { contours: Vec::new(), cur: Vec::new(), pen: Pos2::ZERO, origin_x: x, scale };
+                    let _ = face.outline_glyph(gid, &mut sink);
+                    if sink.cur.len() > 1 {
+                        let c = std::mem::take(&mut sink.cur);
+                        sink.contours.push(c);
+                    }
+                    sink.contours
+                }
+            };
             if slant != 0.0 {
                 for c in &mut glyph {
                     for p in c.iter_mut() {
@@ -1482,7 +1521,7 @@ pub fn layout_text_full(text: &str, font_data: &[u8], face_index: u32, o: &TextO
                     }
                 }
             }
-            if o.bold && face.weight().to_number() < 600 {
+            if o.bold && face.weight().to_number() < 600 && !single {
                 glyph = offset_contours(&glyph, 0.025);
             }
             for c in &mut glyph {
@@ -2393,6 +2432,16 @@ mod tests {
         let [left, mid, right] = slice(&a, &b);
         assert!(!left.is_empty() && !mid.is_empty() && !right.is_empty());
         assert!(!offset_contours(&a, 0.25).is_empty());
+        // single-line font: ZnikoSL lays out as open pen strokes ("l" is one line, not an outline)
+        let zn = include_bytes!("../fonts/ZnikoSL-SVGinOT-8.ttf");
+        let letters = layout_text("lo", zn, 0, &TextOpts::default());
+        assert_eq!(letters.len(), 2);
+        let l = &letters[0];
+        assert!(l.iter().all(|c| c.first() != c.last()), "l should be an open stroke");
+        let (a, b) = bounds(l.iter().flatten().copied());
+        assert!(b.y - a.y > 0.9 && b.x - a.x < 0.5, "l is a tall narrow stroke: {a:?} {b:?}");
+        // and the regular outline path still works for other fonts
+        assert!(layout_text("lo", epaint_default_fonts::UBUNTU_LIGHT, 0, &TextOpts::default())[0].iter().all(|c| c.first() == c.last()));
         // warp: an arch lifts the middle of a bar and leaves its ends; long edges get split to bend
         let bar = vec![vec![pos2(0.0, 1.0), pos2(4.0, 1.0), pos2(4.0, 2.0), pos2(0.0, 2.0), pos2(0.0, 1.0)]];
         let area = (pos2(0.0, 1.0), pos2(4.0, 2.0));

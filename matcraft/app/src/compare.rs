@@ -46,7 +46,7 @@ pub const ROWS: &[Row] = &[
     Row { area: "Running it", feature: "Choose what to make (project picker)", original: "Pick a project type, then a template and size; shows what you'll need", here: "Same: project type, template and size (or custom), with a what-you'll-need list and a design area on the canvas", status: Status::Same },
     Row { area: "Running it", feature: "My Stuff (your saved projects)", original: "Cloud and computer projects, search", here: "Projects saved on your computer, with search, open and new", status: Status::Partial },
     Row { area: "Running it", feature: "Settings", original: "General, Content, Machines, Canvas, Load Type, Notifications, System", here: "General, Machines, Canvas, Load Type, System (no Content or Notifications: nothing online)", status: Status::Partial },
-    Row { area: "Running it", feature: "Several projects in tabs", original: "Tabs page", here: "One project at a time", status: Status::Missing },
+    Row { area: "Running it", feature: "Several projects in tabs", original: "Tabs page", here: "Project tabs: + opens a new one, opening or starting a project uses a new tab, each keeps its own undo; asks before closing unsaved work", status: Status::Same },
     // --- adding designs
     Row { area: "Adding designs", feature: "Basic shapes", original: "Square, circle, triangle, pentagon, hexagon, octagon, star, heart, score line", here: "The same nine, plus diamond, rectangle, rounded square, oval, plus, half circle and shield", status: Status::Extra },
     Row { area: "Adding designs", feature: "Image and project library", original: "Large online library (subscription)", here: "None (works offline)", status: Status::Missing },
@@ -84,7 +84,7 @@ pub const ROWS: &[Row] = &[
     Row { area: "Text", feature: "Letter and line spacing, alignment", original: "Yes", here: "Yes", status: Status::Same },
     Row { area: "Text", feature: "Curve text", original: "Yes", here: "Yes, up and down", status: Status::Same },
     Row { area: "Text", feature: "Ungroup to letters / lines", original: "Yes", here: "To letters, or to lines that stay editable text", status: Status::Same },
-    Row { area: "Text", feature: "Writing (single-line) fonts for pens", original: "Yes", here: "Outline fonts only", status: Status::Missing },
+    Row { area: "Text", feature: "Writing (single-line) fonts for pens", original: "Yes", here: "ZnikoSL single-line font built in (drawn as pen strokes, the layer switches to Draw), plus any single-line SVG-in-OpenType font you load; no large library yet", status: Status::Partial },
     // --- images
     Row { area: "Images", feature: "Choose files or drag and drop", original: "File browser and drag and drop", here: "The computer's file picker (several at once) and drag and drop onto the window", status: Status::Same },
     Row { area: "Images", feature: "Convert pictures to SVG", original: "Not offered as a separate tool", here: "SVG converter: photos, drawings and DXF to cut-ready SVG files; Save as SVG from the upload window; export the whole design", status: Status::Extra },
