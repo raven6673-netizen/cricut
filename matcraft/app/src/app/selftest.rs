@@ -437,6 +437,79 @@ impl App {
             r.check("Pattern fills", &format!("rough while dragging ({rough} px), full on release ({full} px)"), rough > 0 && rough < full);
         }
 
+        // ---- Move pieces between mats
+        {
+            self.items.clear();
+            self.selection.clear();
+            self.mat_moves.clear();
+            self.mat_assign.clear();
+            self.add_shape(ShapeKind::Square);
+            self.add_shape(ShapeKind::Circle);
+            self.add_shape(ShapeKind::Star);
+            self.add_shape(ShapeKind::Heart);
+            self.items[0].color = [200, 30, 30];
+            self.items[1].color = [200, 30, 30];
+            self.items[2].color = [30, 30, 200];
+            self.items[3].op = Operation::Print;
+            let uid = |s: &Self, n: usize| s.items[n].uid;
+            let mats = self.build_mats();
+            r.check("Between mats", "red, blue and print make three mats", mats.len() == 3);
+            // the blue star onto the red mat
+            let red = mats[0].key;
+            self.move_to_mat(uid(self, 2), Some(red));
+            let mats = self.build_mats();
+            let on_red = mats.iter().find(|m| m.key == red).map(|m| m.pieces.len()).unwrap_or(0);
+            r.check("Between mats", "star moved onto the red mat; the empty blue mat goes away", mats.len() == 2 && on_red == 3);
+            let star_off = mats[0].pieces.iter().find(|(i, _)| *i == 2).map(|p| p.1);
+            let star_box = star_off.map(|o| self.items[2].world_bounds().translate(o));
+            let clear = star_box.map(|sb| mats[0].pieces.iter().filter(|(i, _)| *i != 2).all(|(i, o)| !self.items[*i].world_bounds().translate(*o).intersects(sb.shrink(0.01)))).unwrap_or(false);
+            r.check("Between mats", "it gets its own spot, not on top of the others", clear);
+            r.check("Between mats", "it keeps its own colour", self.items[2].color == [30, 30, 200]);
+            r.check("Between mats", "that mat comes to the front", self.mat_index == 0);
+            // a red piece onto a new mat
+            self.move_to_mat(uid(self, 1), None);
+            let mats = self.build_mats();
+            let extra = mats.iter().find(|m| matches!(m.key, MatKey::Cut(_, n) if n > 0));
+            r.check("Between mats", "\"A new mat\" makes an extra mat with just that piece", mats.len() == 3 && extra.map(|m| m.pieces.len() == 1 && m.pieces[0].0 == 1).unwrap_or(false));
+            let extra_key = extra.map(|m| m.key);
+            r.check("Between mats", "the new mat is in front", extra_key.and_then(|k| mats.iter().position(|m| m.key == k)) == Some(self.mat_index));
+            // the cut files follow
+            let svgs: Vec<usize> = mats.iter().map(|m| self.mat_svg(m).matches("<path").count()).collect();
+            r.check("Between mats", &format!("each mat's cut file holds its own pieces ({svgs:?})"), mats.iter().zip(&svgs).all(|(m, n)| *n >= m.pieces.len()));
+            // a print piece can't leave the print page
+            self.move_to_mat(uid(self, 3), Some(red));
+            let mats = self.build_mats();
+            r.check("Between mats", "a print piece stays on the print page", mats.iter().any(|m| m.kind == MatKind::Print && m.pieces.iter().any(|(i, _)| *i == 3)));
+            // moving the star back to its own colour clears the override
+            let blue = MatKey::Cut(Color32::from_rgb(30, 30, 200), 0);
+            self.move_to_mat(uid(self, 2), Some(blue));
+            r.check("Between mats", "moving back to its own colour's mat clears the move", !self.mat_assign.contains_key(&uid(self, 2)) && self.build_mats().iter().any(|m| m.key == blue));
+            // a hand placement is dropped on a move (it lands in the free spot)
+            self.mat_moves.insert(uid(self, 0), vec2(3.0, 3.0));
+            self.move_to_mat(uid(self, 0), None);
+            r.check("Between mats", "a piece placed by hand starts fresh on its new mat", !self.mat_moves.contains_key(&uid(self, 0)));
+            // reset puts everything back
+            self.mat_moves.clear();
+            self.mat_assign.clear();
+            r.check("Between mats", "Reset positions puts every piece back on its colour's mat", self.build_mats().len() == 3);
+            // attached layers move together
+            self.items[0].attach = Some(77);
+            self.items[1].attach = Some(77);
+            let block = self.build_mats().iter().find(|m| m.pieces.iter().any(|(i, _)| *i == 0)).and_then(|m| m.pieces.iter().position(|(i, _)| *i == 0).map(|k| m.block_of[k])).unwrap_or(0);
+            self.move_to_mat(block, None);
+            let mats = self.build_mats();
+            let together = mats.iter().any(|m| matches!(m.key, MatKey::Cut(_, n) if n > 0) && m.pieces.iter().any(|(i, _)| *i == 0) && m.pieces.iter().any(|(i, _)| *i == 1));
+            r.check("Between mats", "attached layers move together", together);
+            // each project tab keeps its own mat moves
+            let n_assign = self.mat_assign.len();
+            self.new_tab();
+            r.check("Between mats", "a new tab starts with no mat moves", self.mat_assign.is_empty());
+            let last = self.tabs.len() - 2;
+            self.switch_tab(last);
+            r.check("Between mats", "switching back brings its mat moves back", self.mat_assign.len() == n_assign && n_assign > 0);
+            self.mat_assign.clear();
+        }
+
         // ---- report
         let mut out = String::new();
         let fails = r.lines.iter().filter(|l| !l.0).count();

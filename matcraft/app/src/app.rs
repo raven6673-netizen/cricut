@@ -805,8 +805,17 @@ enum MatKind {
     Print,
 }
 
+/// Which mat a block of pieces goes on: one mat per cut colour (plus any extra mats made by moving
+/// pieces onto a new mat: the number counts them), and the print then cut page.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum MatKey {
+    Cut(Color32, u8),
+    Print,
+}
+
 /// A mat to send: its colour and the pieces placed on it (offset from design inches to mat inches).
 struct Mat {
+    key: MatKey,
     kind: MatKind,
     color: Color32,
     pieces: Vec<(usize, Vec2)>,
@@ -865,6 +874,7 @@ struct ProjectTab {
     design_area: Option<DesignArea>,
     mirror: bool,
     mat_moves: HashMap<u64, Vec2>,
+    mat_assign: HashMap<u64, MatKey>,
     mat_index: usize,
     zoom: f32,
     pan: Vec2,
@@ -927,6 +937,10 @@ pub struct App {
     mat_moves: HashMap<u64, Vec2>,
     /// The block being dragged on the mat preview.
     mat_drag: Option<u64>,
+    /// Blocks moved by hand to another mat (key: the block's first layer uid).
+    mat_assign: HashMap<u64, MatKey>,
+    /// The block picked on the mat preview (for Move to mat).
+    mat_pick: Option<u64>,
     /// Open project tabs; `active_tab` is the one in front (its contents are in the fields above).
     tabs: Vec<ProjectTab>,
     active_tab: usize,
@@ -1112,6 +1126,8 @@ impl App {
             colour_sync: false,
             mat_moves: HashMap::new(),
             mat_drag: None,
+            mat_assign: HashMap::new(),
+            mat_pick: None,
             tabs: vec![ProjectTab::default()],
             active_tab: 0,
             closing_tab: None,
@@ -1359,6 +1375,17 @@ impl App {
                 self.select_index(2);
             }
             "selftest" => self.run_selftest(),
+            "mat-between" => {
+                // heart (red), star (yellow), "Hello" (blue): move the star onto the heart's mat,
+                // then show the heart's mat with the star picked
+                self.open_make();
+                let mats = self.build_mats();
+                let star = mats.iter().find(|m| m.pieces.iter().any(|(i, _)| self.items[*i].name == "Star")).and_then(|m| m.block_of.first().copied());
+                let heart_mat = mats.iter().find(|m| m.pieces.iter().any(|(i, _)| self.items[*i].name == "Heart")).map(|m| m.key);
+                if let (Some(star), Some(to)) = (star, heart_mat) {
+                    self.move_to_mat(star, Some(to));
+                }
+            }
             "patterns" | "pattern-mat" => {
                 use crate::pattern::{PatternFill, PatternKind};
                 self.items.clear();
@@ -2915,12 +2942,45 @@ impl App {
 
     /// Group visible pieces into mats: one per cut colour, plus one for print then cut. Attached
     /// layers keep their places relative to each other; the rest is laid out in rows.
-    fn build_mats(&self) -> Vec<Mat> {
-        #[derive(PartialEq, Clone, Copy)]
-        enum Key {
-            Cut(Color32),
-            Print,
+    /// Move a block of pieces (key: its first layer's uid) onto another cut mat, or onto a new mat
+    /// with `to` = None. It lands at that mat's next free spot, and that mat comes to the front.
+    fn move_to_mat(&mut self, block: u64, to: Option<MatKey>) {
+        let mats = self.build_mats();
+        let Some(from) = mats.iter().find(|m| m.block_of.contains(&block)) else { return };
+        if from.kind != MatKind::Cut {
+            return;
         }
+        let to = match to {
+            Some(k) => k,
+            None => {
+                // a new mat in the same colour as the one it leaves
+                let MatKey::Cut(c, _) = from.key else { return };
+                let n = mats.iter().filter_map(|m| match m.key {
+                    MatKey::Cut(cc, n) if cc == c => Some(n),
+                    _ => None,
+                });
+                MatKey::Cut(c, n.max().unwrap_or(0) + 1)
+            }
+        };
+        if to == from.key {
+            return;
+        }
+        // back on its own colour's mat: no override needed
+        let own = self.items.iter().find(|it| it.uid == block).map(|it| MatKey::Cut(it.color32(), 0));
+        if Some(to) == own {
+            self.mat_assign.remove(&block);
+        } else {
+            self.mat_assign.insert(block, to);
+        }
+        self.mat_moves.remove(&block);
+        self.mat_pick = Some(block);
+        if let Some(n) = self.build_mats().iter().position(|m| m.key == to) {
+            self.mat_index = n;
+        }
+    }
+
+    fn build_mats(&self) -> Vec<Mat> {
+        type Key = MatKey;
         let size = self.mat_size();
         let live = |i: usize| self.items[i].visible && self.items[i].op != Operation::Guide;
         // blocks of items that move together
@@ -2929,7 +2989,7 @@ impl App {
         for i in (0..self.items.len()).filter(|&i| live(i)) {
             let it = &self.items[i];
             let key = match it.op {
-                Operation::Cut => Some(Key::Cut(it.color32())),
+                Operation::Cut => Some(Key::Cut(it.color32(), 0)),
                 Operation::Print => Some(Key::Print),
                 _ => None,
             };
@@ -2945,6 +3005,7 @@ impl App {
             }
             blocks.push((key, vec![i]));
         }
+        // mats in order of their colours on the canvas, then extra mats pieces were moved onto
         let mut keys: Vec<Key> = Vec::new();
         for (k, _) in &blocks {
             if let Some(k) = k {
@@ -2953,14 +3014,24 @@ impl App {
                 }
             }
         }
+        // pieces moved by hand to another cut mat (a print piece stays on the print page)
+        for (k, ids) in blocks.iter_mut() {
+            if let (Some(Key::Cut(..)), Some(&to @ Key::Cut(..))) = (*k, self.mat_assign.get(&self.items[ids[0]].uid)) {
+                *k = Some(to);
+                if !keys.contains(&to) {
+                    keys.push(to);
+                }
+            }
+        }
+        keys.retain(|key| blocks.iter().any(|(k, _)| *k == Some(*key)));
         let first = keys.first().copied();
         let mut mats: Vec<Mat> = Vec::new();
         for key in keys.iter().copied() {
             let (kind, color, limit) = match key {
-                Key::Cut(c) => (MatKind::Cut, c, size),
+                Key::Cut(c, _) => (MatKind::Cut, c, size),
                 Key::Print => (MatKind::Print, Color32::from_rgb(0xe6, 0x51, 0x00), self.print_area()),
             };
-            let mut mat = Mat { kind, color, pieces: Vec::new(), block_of: Vec::new(), overflow: false };
+            let mut mat = Mat { key, kind, color, pieces: Vec::new(), block_of: Vec::new(), overflow: false };
             let mine: Vec<&Vec<usize>> = blocks
                 .iter()
                 .filter(|(bk, _)| match bk {
@@ -2994,7 +3065,7 @@ impl App {
             mats.push(mat);
         }
         if mats.is_empty() && blocks.iter().any(|(k, _)| k.is_none()) {
-            let mut mat = Mat { kind: MatKind::Cut, color: Color32::from_gray(200), pieces: Vec::new(), block_of: Vec::new(), overflow: false };
+            let mut mat = Mat { key: MatKey::Cut(Color32::from_gray(200), 0), kind: MatKind::Cut, color: Color32::from_gray(200), pieces: Vec::new(), block_of: Vec::new(), overflow: false };
             for (_, ids) in &blocks {
                 for &i in ids {
                     mat.pieces.push((i, Vec2::ZERO));
@@ -6590,6 +6661,7 @@ impl App {
             design_area: self.design_area.take(),
             mirror: self.mirror,
             mat_moves: std::mem::take(&mut self.mat_moves),
+            mat_assign: std::mem::take(&mut self.mat_assign),
             mat_index: self.mat_index,
             zoom: self.zoom,
             pan: self.pan,
@@ -6608,6 +6680,7 @@ impl App {
         self.design_area = t.design_area;
         self.mirror = t.mirror;
         self.mat_moves = t.mat_moves;
+        self.mat_assign = t.mat_assign;
         self.mat_index = t.mat_index;
         self.zoom = if t.zoom > 0.0 { t.zoom } else { 1.0 };
         self.pan = t.pan;
@@ -6697,6 +6770,7 @@ impl App {
             self.redo.clear();
             self.selection.clear();
             self.mat_moves.clear();
+            self.mat_assign.clear();
             self.project_name = "Untitled project".into();
             self.last_saved_json.clear();
             return;
@@ -7002,7 +7076,7 @@ impl App {
                     ui.label(RichText::new("Mats").size(17.0).strong().color(INK()));
                     badge(ui, &mats.len().to_string(), MUTED());
                 });
-                ui.label(RichText::new("One mat for each cut colour; print then cut on its own.").size(12.5).color(MUTED()));
+                ui.label(RichText::new("One mat for each cut colour; print then cut on its own. Click a piece on the mat to move it to another mat.").size(12.5).color(MUTED()));
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
@@ -7330,7 +7404,7 @@ impl App {
                         };
                         Rect::from_min_max(to_s(a), to_s(c))
                     };
-                    let resp = ui.interact(sticky, egui::Id::new("mat-preview-drag"), Sense::drag());
+                    let resp = ui.interact(sticky, egui::Id::new("mat-preview-drag"), Sense::click_and_drag());
                     let hover = ui.input(|i| i.pointer.hover_pos());
                     let hit = |pt: Pos2| m.pieces.iter().zip(&m.block_of).rev().find(|((i, off), _)| on_screen(*i, *off).expand(3.0).contains(pt)).map(|(_, k)| *k);
                     if let Some(hp) = hover.filter(|_| resp.hovered()) {
@@ -7343,6 +7417,63 @@ impl App {
                     }
                     if resp.drag_started() {
                         self.mat_drag = resp.interact_pointer_pos().and_then(|pt| hit(pt));
+                        if self.mat_drag.is_some() {
+                            self.mat_pick = self.mat_drag;
+                        }
+                    }
+                    if resp.clicked() || resp.secondary_clicked() {
+                        self.mat_pick = resp.interact_pointer_pos().and_then(|pt| hit(pt));
+                    }
+                    // the picked piece stays outlined
+                    if let Some(key) = self.mat_pick {
+                        for ((i, off), _) in m.pieces.iter().zip(&m.block_of).filter(|(_, k)| **k == key) {
+                            p.rect_stroke(on_screen(*i, *off).expand(3.0), 3.0, Stroke::new(2.0, ACCENT), StrokeKind::Outside);
+                        }
+                    }
+                    let picked = self.mat_pick.filter(|k| m.block_of.contains(k));
+                    // Move to another mat: the other cut mats, or a new one
+                    let mut move_to: Option<Option<MatKey>> = None;
+                    let targets: Vec<(usize, MatKey, Color32)> = mats
+                        .iter()
+                        .enumerate()
+                        .filter(|(n, o)| *n != self.mat_index && o.kind == MatKind::Cut)
+                        .map(|(n, o)| (n, o.key, o.color))
+                        .collect();
+                    let menu = |ui: &mut Ui, move_to: &mut Option<Option<MatKey>>| {
+                        for (n, key, c) in &targets {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                                ui.painter().circle_filled(r.center(), 5.0, *c);
+                                if ui.button(format!("Mat {}", n + 1)).clicked() {
+                                    *move_to = Some(Some(*key));
+                                    ui.close();
+                                }
+                            });
+                        }
+                        if ui.button("A new mat").clicked() {
+                            *move_to = Some(None);
+                            ui.close();
+                        }
+                    };
+                    if !print {
+                        if let Some(_) = picked {
+                            let bar = Rect::from_min_size(pos2(mat_rect.right() - 320.0, mat_rect.top() - 32.0), vec2(180.0, 24.0));
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(bar).layout(Layout::right_to_left(Align::Center)), |ui| {
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                ui.menu_button("Move to another mat", |ui| menu(ui, &mut move_to)).response.on_hover_text("Cut this piece on another mat");
+                            });
+                        }
+                        resp.context_menu(|ui| {
+                            if picked.is_some() {
+                                ui.label(RichText::new("Move to").strong());
+                                menu(ui, &mut move_to);
+                            } else {
+                                ui.label("Right-click a piece to move it to another mat");
+                            }
+                        });
+                    }
+                    if let (Some(to), Some(key)) = (move_to, picked) {
+                        self.move_to_mat(key, to);
                     }
                     if let (true, Some(key)) = (resp.dragged(), self.mat_drag) {
                         let mut d = resp.drag_delta() / k;
@@ -7354,10 +7485,11 @@ impl App {
                     if resp.drag_stopped() {
                         self.mat_drag = None;
                     }
-                    if !self.mat_moves.is_empty() {
+                    if !self.mat_moves.is_empty() || !self.mat_assign.is_empty() {
                         let chip = Rect::from_min_size(pos2(mat_rect.right() - 130.0, mat_rect.top() - 32.0), vec2(130.0, 24.0));
-                        if ui.put(chip, egui::Button::new("Reset positions")).on_hover_text("Undo pieces moved by hand on the mats").clicked() {
+                        if ui.put(chip, egui::Button::new("Reset positions")).on_hover_text("Put back pieces moved by hand, on a mat or to another mat").clicked() {
                             self.mat_moves.clear();
+                            self.mat_assign.clear();
                         }
                     }
                     if m.overflow {
