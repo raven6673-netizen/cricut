@@ -246,6 +246,126 @@ impl App {
             r.check("Writing fonts", "Lobster is not treated as a pen font", !fonts::is_single_line("Lobster"));
         }
 
+        // ---- Offset with sharp corners (as the Offset window's Apply does)
+        self.items.clear();
+        self.add_shape(ShapeKind::Square);
+        self.selection = vec![0];
+        let sq = self.items[0].world_bounds();
+        for (sharp, label) in [(true, "sharp"), (false, "rounded")] {
+            let parts: Vec<Vec<Contour>> = self.selection.iter().map(|&i| self.items[i].world_contours()).collect();
+            let welded = geometry::weld(&parts);
+            let out = geometry::offset_contours_styled(&welded, 0.25, sharp);
+            let (mn, mx) = geometry::bounds(out.iter().flatten().copied());
+            let grows = (mn.x - (sq.min.x - 0.25)).abs() < 0.02 && (mx.y - (sq.max.y + 0.25)).abs() < 0.02;
+            r.check("Offset", &format!("{label}: outline 0.25 in outside the square"), grows);
+            // a sharp corner keeps the square's corner point pushed out diagonally; a rounded one doesn't reach it
+            let corner = pos2(sq.max.x + 0.25, sq.max.y + 0.25);
+            let reaches = out.iter().flatten().any(|p| (*p - corner).length() < 0.02);
+            r.check("Offset", &format!("{label}: corner is {}", if sharp { "sharp" } else { "rounded" }), reaches == sharp);
+        }
+        let inner = geometry::offset_contours_styled(&self.items[0].world_contours(), -0.25, true);
+        let (imn, imx) = geometry::bounds(inner.iter().flatten().copied());
+        r.check("Offset", "negative distance goes inside", (imn.x - (sq.min.x + 0.25)).abs() < 0.02 && (imx.x - (sq.max.x - 0.25)).abs() < 0.02);
+        let n_before = self.items.len();
+        self.offset_tool = Some(OffsetTool { distance: 0.25, sharp: true });
+        r.check("Offset", "the Offset window opens with Sharp chosen", self.offset_tool.as_ref().map(|t| t.sharp).unwrap_or(false) && self.items.len() == n_before);
+        self.offset_tool = None;
+
+        // ---- Colour Sync (moving layers to another colour merges their mats)
+        self.items.clear();
+        self.add_shape(ShapeKind::Square);
+        self.add_shape(ShapeKind::Circle);
+        self.add_shape(ShapeKind::Star);
+        self.items[0].color = [200, 30, 30];
+        self.items[1].color = [30, 30, 200];
+        self.items[2].color = [30, 160, 30];
+        let mats_before = self.build_mats().len();
+        r.check("Colour Sync", "three colours make three mats", mats_before == 3);
+        // the window groups cut layers by colour, then "Move all to" recolours one group
+        let mut colours: Vec<([u8; 3], Vec<usize>)> = Vec::new();
+        for (i, it) in self.items.iter().enumerate() {
+            if it.visible && it.op == Operation::Cut {
+                match colours.iter_mut().find(|(c, _)| *c == it.color) {
+                    Some((_, v)) => v.push(i),
+                    None => colours.push((it.color, vec![i])),
+                }
+            }
+        }
+        r.check("Colour Sync", "lists each cut colour with its layers", colours.len() == 3 && colours.iter().all(|(_, v)| v.len() == 1));
+        self.snapshot();
+        let to = colours[0].0;
+        for &i in &colours[1].1 {
+            self.items[i].color = to;
+        }
+        let mats_after = self.build_mats();
+        r.check("Colour Sync", "moving blue to red leaves two mats, red holding two pieces", mats_after.len() == 2 && mats_after.iter().any(|m| m.pieces.len() == 2));
+        self.apply(Act::Undo);
+        r.check("Colour Sync", "undo restores three mats", self.build_mats().len() == 3);
+
+        // ---- Ungroup text into lines
+        self.items.clear();
+        self.selection.clear();
+        self.add_text_item("Hello\nbig\nworld", pos2(1.0, 1.0), Color32::from_rgb(40, 90, 200));
+        let ti = self.items.len() - 1;
+        let tb = self.items[ti].world_bounds();
+        self.selection = vec![ti];
+        self.ungroup_lines();
+        let lines: Vec<&Item> = self.items.iter().filter(|it| it.name.starts_with("Line ")).collect();
+        r.check("Ungroup lines", "three lines become three text layers", lines.len() == 3);
+        let words: Vec<String> = lines.iter().filter_map(|it| it.text.clone()).collect();
+        r.check("Ungroup lines", &format!("each keeps its own words ({})", words.join(" / ")), words == ["Hello", "big", "world"]);
+        let ys: Vec<f32> = lines.iter().map(|it| it.world_bounds().center().y).collect();
+        r.check("Ungroup lines", "lines stay in order, top to bottom", ys.windows(2).all(|w| w[0] < w[1]));
+        let inside = lines.iter().all(|it| {
+            let b = it.world_bounds();
+            b.min.x >= tb.min.x - 0.05 && b.max.x <= tb.max.x + 0.05 && b.min.y >= tb.min.y - 0.05 && b.max.y <= tb.max.y + 0.05
+        });
+        r.check("Ungroup lines", "lines stay where they were", inside);
+        r.check("Ungroup lines", "each line is still editable text", lines.iter().all(|it| it.text.is_some() && !it.unit.is_empty()));
+        self.apply(Act::Undo);
+        r.check("Ungroup lines", "undo joins them back", self.items.iter().filter(|it| it.is_text()).count() == 1);
+        self.items.clear();
+        self.selection.clear();
+        self.add_text_item("Single", pos2(1.0, 1.0), Color32::from_rgb(40, 90, 200));
+        self.selection = vec![0];
+        self.ungroup_lines();
+        r.check("Ungroup lines", "one-line text is left alone", self.items.len() == 1);
+
+        // ---- Select text with the mouse (the same caret hit-testing the canvas uses)
+        self.items.clear();
+        self.add_text_item("Hello world", pos2(1.0, 1.0), Color32::from_rgb(40, 90, 200));
+        let it = self.items[0].clone();
+        let carets = text_carets_world(&it);
+        r.check("Select text", "a cursor position for every character", carets.len() == 12);
+        if carets.len() == 12 {
+            let mid = |k: usize| pos2(carets[k].0.x, (carets[k].0.y + carets[k].1.y) / 2.0);
+            // press just before "w", drag to after "d"
+            let a = nearest_caret(&carets, mid(6) + vec2(0.01, 0.0));
+            let b = nearest_caret(&carets, mid(11) + vec2(0.05, 0.0));
+            r.check("Select text", &format!("drag from \"w\" to the end picks \"world\" ({a:?}..{b:?})"), a == Some(6) && b == Some(11));
+            let ordered = carets.windows(2).all(|w| w[0].0.x <= w[1].0.x + 1e-4);
+            r.check("Select text", "cursor positions run left to right", ordered);
+            let chars: Vec<char> = "Hello world".chars().collect();
+            let c = nearest_caret(&carets, mid(8)).unwrap_or(0);
+            r.check("Select text", "double-click inside \"world\" picks the word", word_at(&chars, c) == (6, 11));
+            // typing over the selection replaces it
+            let mut ch = chars.clone();
+            let (mut caret, mut anchor) = (11usize, Some(6usize));
+            apply_typing(&mut ch, &mut caret, &mut anchor, &[egui::Event::Text("there".into())]);
+            r.check("Select text", "typing over the selection replaces it", ch.iter().collect::<String>() == "Hello there");
+            let ctrl_a = egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+            let (mut caret, mut anchor) = (3usize, None);
+            apply_typing(&mut ch, &mut caret, &mut anchor, &[ctrl_a]);
+            r.check("Select text", "Ctrl+A selects everything", sel_range(caret, anchor) == Some((0, 11)));
+        }
+        self.start_text_edit(0, 0.0);
+        if let Some(t) = self.text_edit.as_mut() {
+            t.caret = 11;
+            t.anchor = Some(6);
+        }
+        r.check("Select text", "a selection can be held while editing on the canvas", self.text_edit.as_ref().map(|t| sel_range(t.caret, t.anchor) == Some((6, 11))).unwrap_or(false));
+        self.text_edit = None;
+
         // ---- report
         let mut out = String::new();
         let fails = r.lines.iter().filter(|l| !l.0).count();
