@@ -237,10 +237,6 @@ pub struct Item {
     pub group: Option<u32>,
     #[serde(default)]
     pub attach: Option<u32>,
-    /// When set on the members of a group, that group is cut together on one mat in this one
-    /// colour (one material) instead of being split into one mat per colour.
-    #[serde(default)]
-    pub merge_color: Option<[u8; 3]>,
     /// Outlines hidden with the Contour tool (not cut).
     #[serde(default)]
     pub hidden: Vec<bool>,
@@ -342,7 +338,6 @@ impl Item {
             natural: [0.0, 0.0],
             group: None,
             attach: None,
-            merge_color: None,
             hidden: Vec::new(),
             image_png: None,
             img_rect: [0.0, 0.0, 1.0, 1.0],
@@ -365,14 +360,6 @@ impl Item {
     }
     fn color32(&self) -> Color32 {
         Color32::from_rgb(self.color[0], self.color[1], self.color[2])
-    }
-    /// The colour this item is keyed by when mats are built: its group's merge colour when the
-    /// group is set to cut on one mat, otherwise its own colour.
-    fn cut_color(&self) -> Color32 {
-        match self.merge_color {
-            Some([r, g, b]) => Color32::from_rgb(r, g, b),
-            None => self.color32(),
-        }
     }
     fn center(&self) -> Pos2 {
         pos2(self.pos[0] + self.size[0] / 2.0, self.pos[1] + self.size[1] / 2.0)
@@ -1962,7 +1949,6 @@ impl App {
                 self.snapshot();
                 for &i in &self.selection {
                     self.items[i].group = None;
-                    self.items[i].merge_color = None;
                 }
             }
             Act::Align(how) => self.align(how),
@@ -2462,7 +2448,7 @@ impl App {
         for i in (0..self.items.len()).filter(|&i| live(i)) {
             let it = &self.items[i];
             let key = match it.op {
-                Operation::Cut => Some(Key::Cut(it.cut_color())),
+                Operation::Cut => Some(Key::Cut(it.color32())),
                 Operation::Print => Some(Key::Print),
                 _ => None,
             };
@@ -2537,43 +2523,6 @@ impl App {
             mats.push(mat);
         }
         mats
-    }
-
-    /// Visible groups that hold more than one distinct cut colour, as (group id, its distinct cut
-    /// colours in layer order), sorted by group id. These are the groups that can be collapsed onto
-    /// a single mat with "cut on one mat".
-    fn multicolor_cut_groups(&self) -> Vec<(u32, Vec<[u8; 3]>)> {
-        let mut map: HashMap<u32, Vec<[u8; 3]>> = HashMap::new();
-        for it in &self.items {
-            if !it.visible || it.op != Operation::Cut {
-                continue;
-            }
-            if let Some(g) = it.group {
-                let colors = map.entry(g).or_default();
-                if !colors.contains(&it.color) {
-                    colors.push(it.color);
-                }
-            }
-        }
-        let mut out: Vec<(u32, Vec<[u8; 3]>)> = map.into_iter().filter(|(_, c)| c.len() > 1).collect();
-        out.sort_by_key(|(g, _)| *g);
-        out
-    }
-
-    /// The merge colour currently set for a group's cut members (all share it), if any.
-    fn group_merge_color(&self, g: u32) -> Option<[u8; 3]> {
-        self.items.iter().find(|it| it.group == Some(g) && it.op == Operation::Cut).and_then(|it| it.merge_color)
-    }
-
-    /// Set (or clear, with None) the merge colour on every cut member of a group, so the whole group
-    /// lands on one mat in that one colour.
-    fn set_group_merge(&mut self, g: u32, color: Option<[u8; 3]>) {
-        self.snapshot();
-        for it in &mut self.items {
-            if it.group == Some(g) && it.op == Operation::Cut {
-                it.merge_color = color;
-            }
-        }
     }
 
     /// The paths of one mat in millimetres, as SVG path data: the same form the original hands its
@@ -5972,55 +5921,6 @@ impl App {
                             ui.label(RichText::new("This project keeps every layer where you placed it.").size(12.0).color(MUTED()));
                         }
                     });
-                    let mc_groups = self.multicolor_cut_groups();
-                    if !mc_groups.is_empty() {
-                        let mut pending: Vec<(u32, Option<[u8; 3]>)> = Vec::new();
-                        card(ui, |ui| {
-                            ui.label(RichText::new("Multi-colour groups").size(15.0).strong().color(INK()));
-                            ui.label(
-                                RichText::new("Cut a grouped design on one mat in a single colour, instead of one mat per colour.")
-                                    .size(12.0)
-                                    .color(MUTED()),
-                            );
-                            for (g, colors) in &mc_groups {
-                                let gc = PALETTE[(*g as usize) % PALETTE.len()];
-                                let cur = self.group_merge_color(*g);
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    let (dot, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                                    ui.painter().circle_filled(dot.center(), 5.0, gc);
-                                    let mut on = cur.is_some();
-                                    if ui.checkbox(&mut on, format!("Group {g} on one mat")).changed() {
-                                        pending.push((*g, if on { Some(colors[0]) } else { None }));
-                                    }
-                                });
-                                if let Some(sel) = cur {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(16.0);
-                                        ui.label(RichText::new("cut as").size(11.5).color(MUTED()));
-                                        for c in colors {
-                                            let col = Color32::from_rgb(c[0], c[1], c[2]);
-                                            let active = *c == sel;
-                                            let (r, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                                            ui.painter().rect_filled(r, 6.0, col);
-                                            ui.painter().rect_stroke(
-                                                r,
-                                                6.0,
-                                                Stroke::new(if active { 2.5 } else { 1.0 }, if active { INK() } else { BORDER() }),
-                                                StrokeKind::Inside,
-                                            );
-                                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                                                pending.push((*g, Some(*c)));
-                                            }
-                                        }
-                                    });
-                                }
-                            }
-                        });
-                        for (g, color) in pending {
-                            self.set_group_merge(g, color);
-                        }
-                    }
                     card(ui, |ui| {
                         ui.label(RichText::new("Send to machine").size(15.0).strong().color(INK()));
                         let ready = self.connected.is_some() && !mats.is_empty();
