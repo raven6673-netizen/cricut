@@ -122,12 +122,15 @@ pub fn payload(cmd: Cmd, theta_degrees: f32) -> Vec<u8> {
         // selector byte; the untouched Athena constructor is mode 1 → selector 0x20, so DS's plain
         // standalone home is `F0 20`. A bare 0xF0 (our old code) looks like a zero-length frame the
         // firmware ignores — that was the "Home the blade turn doesn't work" bug.
+        // Hardware-verified on the Maker 2026-12-13: clamp B's gear homes, and the decrypted reply is
+        // ACK-first `00 F0 45 01 FF` (status 0x45), sent as one encrypted `80 10` frame.
         Cmd::HomeTheta => vec![cmd.code(), HOME_STANDALONE],
         // Standalone "find mat edge". The 0xE2 serializer (CricutDevice.exe 0xfaf20) takes two
         // big-endian f32 operands plus a mode byte — 10 payload bytes. The untouched constructor
         // (0xfa980) emits all-zero operands: `E2 00*8 00`. A bare 0xE2 (our old code) was missing
         // nine bytes. DERIVED: the non-zero scan operands DS supplies per caller are unresolved, so
-        // we send the constructor default; hardware-unverified.
+        // we send the constructor default. On the real Maker this does nothing, and that's fine: cuts
+        // send absolute mat coordinates and never depend on a mat-edge scan, so this is not needed.
         Cmd::ScanForEdge => {
             let mut v = vec![cmd.code()];
             v.extend_from_slice(&0.0f32.to_be_bytes());
@@ -1341,13 +1344,20 @@ pub fn spawn(ctx: egui::Context) -> MachineHandle {
                             send(Event::Disconnected(format!("Write failed: {e}")));
                             continue;
                         }
-                        // A flush draws no reply; drain briefly so we don't block for 15 s.
-                        match read_reply(p.as_mut(), key.as_ref(), Duration::from_millis(400)) {
-                            Ok(Some(bytes)) => {
-                                send(Event::Log(format!("← {}", hex(&bytes))));
-                                send(Event::Reply { cmd, status: bytes.get(1).copied(), bytes });
+                        // Design Space expects no reply, but the real Maker (2026-12-13) answers the
+                        // burst late with `01 10 45 09 FF 44 11 00`, after our old 400 ms drain. Left
+                        // queued, it was then read as the *next* command's reply. Drain until the
+                        // line has been quiet for 1.5 s so later commands get their own replies.
+                        let mut drained = 0;
+                        while let Ok(Some(bytes)) = read_reply(p.as_mut(), key.as_ref(), Duration::from_millis(1500)) {
+                            send(Event::Log(format!("← {} (wake reply, discarded)", hex(&bytes))));
+                            drained += 1;
+                            if drained >= 8 {
+                                break;
                             }
-                            _ => send(Event::Log("Wake/flush sent (no reply expected).".into())),
+                        }
+                        if drained == 0 {
+                            send(Event::Log("Wake/flush sent (no reply).".into()));
                         }
                         continue;
                     }
