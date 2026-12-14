@@ -535,6 +535,8 @@ struct TextEditing {
     uid: u64,
     /// Cursor position, counted in characters.
     caret: usize,
+    /// The other end of a highlighted selection (mouse drag, Shift+arrows, double-click, Ctrl+A).
+    anchor: Option<usize>,
     /// When the cursor last moved, so it stays visible while typing.
     since: f64,
 }
@@ -585,6 +587,8 @@ enum Drawer {
 #[derive(Clone, Copy, PartialEq)]
 enum Drag {
     None,
+    /// Dragging across the text being typed into, to highlight part of it.
+    TextSelect,
     Move,
     Resize,
     Rotate,
@@ -700,8 +704,10 @@ enum Act {
     Flatten,
     Unflatten,
     Offset,
+    Warp,
     Contour,
     UngroupLetters,
+    UngroupLines,
     Nudge(f32, f32),
 }
 
@@ -797,6 +803,8 @@ struct Mat {
     kind: MatKind,
     color: Color32,
     pieces: Vec<(usize, Vec2)>,
+    /// For each piece, the key of the block it moves with on the mat (the block's first layer uid).
+    block_of: Vec<u64>,
     overflow: bool,
 }
 
@@ -822,6 +830,11 @@ struct ImageImport {
     pan: Vec2,
     view: PreviewView,
     show_lines: bool,
+    /// Click-to-erase: on, how alike a colour must be to go with the clicked one, and each click's
+    /// erased pixels (so the last one can be undone).
+    erase_mode: bool,
+    erase_tol: u8,
+    erased: Vec<Vec<usize>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -831,8 +844,16 @@ enum PreviewView {
     Original,
 }
 
+/// The Warp window: how the selection is bent, previewed dashed on the canvas until Apply.
+struct WarpTool {
+    style: geometry::WarpStyle,
+    amount: f32,
+}
+
 struct OffsetTool {
     distance: f32,
+    /// Sharp (mitred) corners instead of rounded ones.
+    sharp: bool,
 }
 
 pub struct App {
@@ -854,6 +875,8 @@ pub struct App {
     edit_snapshot_taken: bool,
     lock_aspect: bool,
     text_input: String,
+    /// Monogram maker: the initials, the style (0 classic, 1 block) and the frame (0 none, 1 circle, 2 square).
+    monogram: (String, u8, u8),
     svg_input: String,
     project_path: String,
     status: String,
@@ -861,6 +884,7 @@ pub struct App {
     textures: HashMap<u64, TextureHandle>,
     image_import: Option<ImageImport>,
     offset_tool: Option<OffsetTool>,
+    warp_tool: Option<WarpTool>,
     /// The active pointer tool on the canvas (select / pen / node editing).
     canvas_tool: CanvasTool,
     /// A pen path being drawn, if any.
@@ -870,6 +894,12 @@ pub struct App {
     /// Background check for newer commits on GitHub (drives the header "Update available" pill).
     update: crate::update::UpdateCheck,
     contour_item: Option<usize>,
+    /// The Colour Sync window is open.
+    colour_sync: bool,
+    /// Pieces moved by hand on a mat in Prepare mats: extra offset (inches) per block key.
+    mat_moves: HashMap<u64, Vec2>,
+    /// The block being dragged on the mat preview.
+    mat_drag: Option<u64>,
     text_edit: Option<TextEditing>,
     font_picker: Option<FontPicker>,
     upload_queue: Vec<String>,
@@ -1031,6 +1061,7 @@ impl App {
             edit_snapshot_taken: false,
             lock_aspect: true,
             text_input: "Hello".into(),
+            monogram: ("ABC".into(), 0, 1),
             svg_input: String::new(),
             project_path: documents_dir().join("project.matcraft.json").display().to_string(),
             status: String::new(),
@@ -1038,11 +1069,15 @@ impl App {
             textures: HashMap::new(),
             image_import: None,
             offset_tool: None,
+            warp_tool: None,
             canvas_tool: CanvasTool::Select,
             pen: None,
             node_drag: None,
             update: crate::update::UpdateCheck::start(),
             contour_item: None,
+            colour_sync: false,
+            mat_moves: HashMap::new(),
+            mat_drag: None,
             text_edit: None,
             font_picker: None,
             upload_queue: Vec::new(),
@@ -1092,7 +1127,7 @@ impl App {
         // canvas. A normal launch now starts with a BLANK canvas (item A2) — no sample content — so
         // the home page's "Continue designing" only shows a real project. The sample is kept for the
         // command-line canvas/screenshot flags, which rely on having something on the mat.
-        let canvas_flags = ["--select", "--edit", "--drawer", "--upload", "--canvas", "--compare", "--make", "--engrave-sample", "--machine"];
+        let canvas_flags = ["--select", "--edit", "--drawer", "--upload", "--canvas", "--compare", "--make", "--engrave-sample", "--machine", "--feature"];
         if std::env::args().any(|a| canvas_flags.contains(&a.as_str())) {
             app.add_sample();
             app.selection = vec![1];
@@ -1233,6 +1268,56 @@ impl App {
     pub fn select_index(&mut self, i: usize) {
         if i < self.items.len() {
             self.selection = vec![i];
+        }
+    }
+
+    /// Set up one of the Design-Space-gap features for a screenshot (`--feature <name>`): monogram,
+    /// warp, colours, select-text, lines, offset-sharp, mat-move.
+    pub fn demo_feature(&mut self, which: &str) {
+        match which {
+            "monogram" => {
+                self.drawer = Drawer::Text;
+                self.add_monogram("ABC", 0, 1);
+            }
+            "warp" => {
+                self.select_index(2);
+                self.warp_tool = Some(WarpTool { style: geometry::WarpStyle::Arch, amount: 0.6 });
+            }
+            "colours" => {
+                self.colour_sync = true;
+            }
+            "select-text" => {
+                if let Some(it) = self.items.get_mut(2) {
+                    it.text = Some("Hello world".into());
+                    regen_text(it);
+                }
+                self.start_text_edit(2, 0.0);
+                if let Some(t) = self.text_edit.as_mut() {
+                    t.caret = 11;
+                    t.anchor = Some(6);
+                }
+            }
+            "lines" => {
+                if let Some(it) = self.items.get_mut(2) {
+                    it.text = Some("Hello\nthere".into());
+                    regen_text(it);
+                }
+                self.select_index(2);
+                self.ungroup_lines();
+            }
+            "offset-sharp" => {
+                self.select_index(1);
+                self.offset_tool = Some(OffsetTool { distance: 0.25, sharp: true });
+            }
+            "mat-move" => {
+                self.open_make();
+                if let Some(m) = self.build_mats().first() {
+                    if let Some(&k) = m.block_of.first() {
+                        self.mat_moves.insert(k, vec2(4.0, 5.0));
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1520,6 +1605,87 @@ impl App {
         self.push_and_select(it);
     }
 
+    /// Monogram maker (Design Space's built-in plugin): one text layer per initial, so each can still
+    /// be retyped or given another font, plus an optional frame, all grouped. Classic puts the middle
+    /// initial (the surname) at full height between two smaller ones.
+    fn add_monogram(&mut self, initials: &str, style: u8, frame: u8) {
+        let letters: Vec<char> = initials.chars().filter(|c| !c.is_whitespace()).take(3).collect();
+        if letters.is_empty() {
+            self.status = "Type one to three initials first.".into();
+            return;
+        }
+        let classic = style == 0 && letters.len() == 3;
+        let color = self.next_color();
+        let mut opts = TextOpts::default();
+        opts.bold = true;
+        // build each initial at its height, then lay them out left to right on a shared centre line
+        let mut parts: Vec<Item> = Vec::new();
+        for (n, ch) in letters.iter().enumerate() {
+            let mut it = Item::new(&format!("Monogram {ch}"), Vec::new(), pos2(0.0, 0.0), vec2(1.0, 1.0), color);
+            it.text = Some(ch.to_string());
+            it.text_opts = Some(opts.clone());
+            regen_text(&mut it);
+            if it.unit.is_empty() {
+                continue;
+            }
+            let h = if classic && n != 1 { 0.62 } else { 1.0 };
+            let k = h / it.natural[1].max(1e-4);
+            it.size = [it.natural[0] * k, it.natural[1] * k];
+            it.op = Operation::Cut;
+            parts.push(it);
+        }
+        if parts.is_empty() {
+            self.status = "The typeface can't draw those initials.".into();
+            return;
+        }
+        let gap = 0.08;
+        let total_w: f32 = parts.iter().map(|p| p.size[0]).sum::<f32>() + gap * (parts.len() - 1) as f32;
+        let tall = parts.iter().map(|p| p.size[1]).fold(0.0f32, f32::max);
+        let at = self.place_point();
+        let centre = pos2(at.x + total_w.max(tall) * 0.75, at.y + total_w.max(tall) * 0.75);
+        let mut x = centre.x - total_w / 2.0;
+        for p in parts.iter_mut() {
+            p.pos = [x, centre.y - p.size[1] / 2.0];
+            x += p.size[0] + gap;
+        }
+        // frame: a ring just outside the letters
+        let band = 0.09 * tall.max(0.5);
+        let frame_contours: Vec<Contour> = match frame {
+            1 => {
+                let r_in = (total_w * total_w + tall * tall).sqrt() / 2.0 + 0.12 * tall;
+                let ring = |r: f32| -> Contour {
+                    (0..96).map(|k| {
+                        let a = k as f32 / 96.0 * std::f32::consts::TAU;
+                        pos2(centre.x + r * a.cos(), centre.y + r * a.sin())
+                    }).collect()
+                };
+                vec![ring(r_in + band), ring(r_in)]
+            }
+            2 => {
+                let half = total_w.max(tall) / 2.0 + 0.14 * tall;
+                let sq = |h: f32| -> Contour {
+                    vec![pos2(centre.x - h, centre.y - h), pos2(centre.x + h, centre.y - h), pos2(centre.x + h, centre.y + h), pos2(centre.x - h, centre.y + h)]
+                };
+                vec![sq(half + band), sq(half)]
+            }
+            _ => Vec::new(),
+        };
+        self.snapshot();
+        self.next_group += 1;
+        let g = self.next_group;
+        let start = self.items.len();
+        if let Some(mut f) = Item::from_world("Monogram frame", frame_contours, [color.r(), color.g(), color.b()], Operation::Cut) {
+            f.group = Some(g);
+            self.items.push(f);
+        }
+        for mut p in parts {
+            p.group = Some(g);
+            self.items.push(p);
+        }
+        self.selection = (start..self.items.len()).collect();
+        self.status.clear();
+    }
+
     /// Bring a file in: SVG or DXF become outlines; photos and drawings open the upload window.
     fn import_file(&mut self, input: &str) {
         let input = input.trim();
@@ -1567,6 +1733,9 @@ impl App {
                         pan: Vec2::ZERO,
                         view: PreviewView::SideBySide,
                         show_lines: true,
+                        erase_mode: false,
+                        erase_tol: 40,
+                        erased: Vec::new(),
                     });
                     self.status.clear();
                 }
@@ -2040,14 +2209,20 @@ impl App {
                     }
                 }
             }
+            Act::Warp => {
+                if !self.selection.is_empty() {
+                    self.warp_tool = Some(WarpTool { style: geometry::WarpStyle::Arch, amount: 0.4 });
+                }
+            }
             Act::Offset => {
                 if self.selection.is_empty() {
                     return;
                 }
-                self.offset_tool = Some(OffsetTool { distance: 0.125 });
+                self.offset_tool = Some(OffsetTool { distance: 0.125, sharp: false });
             }
             Act::Contour => self.contour_item = self.sel_one(),
             Act::UngroupLetters => self.ungroup_letters(),
+            Act::UngroupLines => self.ungroup_lines(),
             Act::Nudge(dx, dy) => {
                 if self.selection.is_empty() {
                     return;
@@ -2206,7 +2381,7 @@ impl App {
         self.finish_text_edit();
         self.snapshot(); // the whole typing session is one undo step
         let caret = self.items[i].text.as_deref().map(|t| t.chars().count()).unwrap_or(0);
-        self.text_edit = Some(TextEditing { uid: self.items[i].uid, caret, since: now });
+        self.text_edit = Some(TextEditing { uid: self.items[i].uid, caret, anchor: None, since: now });
         self.selection = vec![i];
         self.drawer = if self.drawer == Drawer::Text { Drawer::None } else { self.drawer };
     }
@@ -2234,8 +2409,12 @@ impl App {
         let events = ctx.input(|inp| inp.events.clone());
         let mut chars: Vec<char> = self.items[i].text.clone().unwrap_or_default().chars().collect();
         let mut caret = self.text_edit.as_ref().map(|t| t.caret).unwrap_or(0).min(chars.len());
+        let mut anchor = self.text_edit.as_ref().and_then(|t| t.anchor).map(|a| a.min(chars.len()));
         let before = chars.clone();
-        let (moved, finish) = apply_typing(&mut chars, &mut caret, &events);
+        let TypingOutcome { moved, finish, copied } = apply_typing(&mut chars, &mut caret, &mut anchor, &events);
+        if let Some(c) = copied {
+            ctx.copy_text(c);
+        }
         if chars != before {
             let text: String = chars.iter().collect();
             let it = &mut self.items[i];
@@ -2250,6 +2429,7 @@ impl App {
         }
         if let Some(t) = self.text_edit.as_mut() {
             t.caret = caret;
+            t.anchor = anchor;
         }
         if finish {
             self.finish_text_edit();
@@ -2300,33 +2480,116 @@ fn clamped_pan(pan: Vec2, content: Rect, lo: Vec2, hi: Vec2, ppi: f32) -> Vec2 {
     out
 }
 
+/// What one frame of typing did.
+struct TypingOutcome {
+    /// The cursor moved (so it should stay visible while blinking).
+    moved: bool,
+    /// Esc: stop typing.
+    finish: bool,
+    /// Text to put on the clipboard (Ctrl+C / Ctrl+X on a highlighted selection).
+    copied: Option<String>,
+}
+
+/// The highlighted range (start, end) when there is one.
+fn sel_range(caret: usize, anchor: Option<usize>) -> Option<(usize, usize)> {
+    anchor.filter(|&a| a != caret).map(|a| (a.min(caret), a.max(caret)))
+}
+
+/// The word around a cursor position, as a (start, end) range; spaces and new lines split words.
+fn word_at(chars: &[char], at: usize) -> (usize, usize) {
+    let at = at.min(chars.len());
+    let is_word = |c: char| !c.is_whitespace();
+    let mut a = at;
+    while a > 0 && is_word(chars[a - 1]) {
+        a -= 1;
+    }
+    let mut b = at;
+    while b < chars.len() && is_word(chars[b]) {
+        b += 1;
+    }
+    (a, b)
+}
+
 /// The typing rules for text on the canvas: characters, paste, Backspace (Ctrl for a word),
-/// Delete, Enter, arrows, Home/End, Ctrl+A to the end, Esc to finish.
-/// Returns (cursor moved, finished).
-fn apply_typing(chars: &mut Vec<char>, caret_io: &mut usize, events: &[egui::Event]) -> (bool, bool) {
+/// Delete, Enter, arrows, Home/End (Shift extends a highlighted selection), Ctrl+A selects all,
+/// Ctrl+C / Ctrl+X copy and cut the selection, Esc finishes. Typing over a selection replaces it.
+fn apply_typing(chars: &mut Vec<char>, caret_io: &mut usize, anchor_io: &mut Option<usize>, events: &[egui::Event]) -> TypingOutcome {
     let mut caret = (*caret_io).min(chars.len());
+    let mut anchor = anchor_io.map(|a| a.min(chars.len()));
     let mut moved = false;
     let mut finish = false;
+    let mut copied = None;
     let line_start = |chars: &[char], c: usize| chars[..c].iter().rposition(|ch| *ch == '\n').map(|p| p + 1).unwrap_or(0);
     let line_end = |chars: &[char], c: usize| chars[c..].iter().position(|ch| *ch == '\n').map(|p| c + p).unwrap_or(chars.len());
-    {
-        for e in events {
-            match e {
-                egui::Event::Text(t) => {
-                    for ch in t.chars().filter(|c| !c.is_control()) {
-                        chars.insert(caret, ch);
-                        caret += 1;
+    // remove the highlighted text (if any), leaving the cursor where it was
+    let take_selection = |chars: &mut Vec<char>, caret: &mut usize, anchor: &mut Option<usize>| -> bool {
+        let r = sel_range(*caret, *anchor);
+        *anchor = None;
+        match r {
+            Some((a, b)) => {
+                chars.drain(a..b);
+                *caret = a;
+                true
+            }
+            None => false,
+        }
+    };
+    for e in events {
+        match e {
+            egui::Event::Text(t) => {
+                take_selection(chars, &mut caret, &mut anchor);
+                for ch in t.chars().filter(|c| !c.is_control()) {
+                    chars.insert(caret, ch);
+                    caret += 1;
+                }
+            }
+            egui::Event::Paste(t) => {
+                take_selection(chars, &mut caret, &mut anchor);
+                for ch in t.chars().filter(|c| *c == '\n' || !c.is_control()) {
+                    chars.insert(caret, ch);
+                    caret += 1;
+                }
+            }
+            egui::Event::Copy => {
+                if let Some((a, b)) = sel_range(caret, anchor) {
+                    copied = Some(chars[a..b].iter().collect());
+                }
+            }
+            egui::Event::Cut => {
+                if let Some((a, b)) = sel_range(caret, anchor) {
+                    copied = Some(chars[a..b].iter().collect());
+                    take_selection(chars, &mut caret, &mut anchor);
+                }
+            }
+            egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                let is_move = matches!(key, Key::ArrowLeft | Key::ArrowRight | Key::ArrowUp | Key::ArrowDown | Key::Home | Key::End);
+                if is_move {
+                    let had = sel_range(caret, anchor);
+                    if modifiers.shift {
+                        if anchor.is_none() {
+                            anchor = Some(caret);
+                        }
+                    } else if let Some((a, b)) = had {
+                        // an arrow with a selection lands at that end of it
+                        anchor = None;
+                        if matches!(key, Key::ArrowLeft) {
+                            caret = a;
+                            moved = true;
+                            continue;
+                        }
+                        if matches!(key, Key::ArrowRight) {
+                            caret = b;
+                            moved = true;
+                            continue;
+                        }
+                    } else {
+                        anchor = None;
                     }
                 }
-                egui::Event::Paste(t) => {
-                    for ch in t.chars().filter(|c| *c == '\n' || !c.is_control()) {
-                        chars.insert(caret, ch);
-                        caret += 1;
-                    }
-                }
-                egui::Event::Key { key, pressed: true, modifiers, .. } => match key {
+                match key {
                     Key::Backspace => {
-                        if modifiers.command {
+                        if take_selection(chars, &mut caret, &mut anchor) {
+                        } else if modifiers.command {
                             while caret > 0 && chars[caret - 1] == ' ' {
                                 caret -= 1;
                                 chars.remove(caret);
@@ -2341,11 +2604,12 @@ fn apply_typing(chars: &mut Vec<char>, caret_io: &mut usize, events: &[egui::Eve
                         }
                     }
                     Key::Delete => {
-                        if caret < chars.len() {
+                        if !take_selection(chars, &mut caret, &mut anchor) && caret < chars.len() {
                             chars.remove(caret);
                         }
                     }
                     Key::Enter => {
+                        take_selection(chars, &mut caret, &mut anchor);
                         chars.insert(caret, '\n');
                         caret += 1;
                     }
@@ -2388,17 +2652,22 @@ fn apply_typing(chars: &mut Vec<char>, caret_io: &mut usize, events: &[egui::Eve
                     }
                     Key::Escape => finish = true,
                     Key::A if modifiers.command => {
+                        anchor = Some(0);
                         caret = chars.len();
                         moved = true;
                     }
                     _ => {}
-                },
-                _ => {}
+                }
+                if anchor == Some(caret) {
+                    anchor = None;
+                }
             }
+            _ => {}
         }
     }
     *caret_io = caret;
-    (moved, finish)
+    *anchor_io = anchor;
+    TypingOutcome { moved, finish, copied }
 }
 
 impl App {
@@ -2426,6 +2695,61 @@ impl App {
                 li.group = None;
                 self.items.push(li);
             }
+        }
+        self.selection = (start..self.items.len()).collect();
+    }
+
+    /// Split a multi-line text layer into one text layer per line, each left exactly where its line
+    /// was and still editable as text (Design Space's "Ungroup to lines").
+    fn ungroup_lines(&mut self) {
+        let Some(i) = self.sel_one() else { return };
+        let it = self.items[i].clone();
+        let Some(text) = it.text.clone() else { return };
+        let opts = it.text_opts.clone().unwrap_or_default();
+        let fd = fonts::font_data(&opts.font, opts.bold, opts.italic);
+        let glyphs = geometry::layout_text(&text, &fd.0, fd.1, &opts);
+        let all: Vec<Pos2> = glyphs.iter().flatten().flatten().copied().collect();
+        if all.is_empty() {
+            return;
+        }
+        let (min, max) = geometry::bounds(all.into_iter());
+        let nat = (max - min).max(Vec2::splat(1e-4));
+        // glyphs come one per non-space character, in order: hand them out to their lines
+        let mut next = 0usize;
+        let mut pieces: Vec<(String, Pos2)> = Vec::new();
+        for line in geometry::text_lines(&text) {
+            let n = line.chars().filter(|c| !c.is_whitespace()).count();
+            let mine = &glyphs[next.min(glyphs.len())..(next + n).min(glyphs.len())];
+            next += n;
+            let pts: Vec<Pos2> = mine.iter().flatten().flatten().copied().collect();
+            if pts.is_empty() {
+                continue;
+            }
+            let (a, b) = geometry::bounds(pts.into_iter());
+            let mid = pos2(((a.x + b.x) / 2.0 - min.x) / nat.x, ((a.y + b.y) / 2.0 - min.y) / nat.y);
+            pieces.push((line.trim().to_string(), it.to_world(mid)));
+        }
+        if pieces.len() < 2 {
+            return;
+        }
+        self.snapshot();
+        self.items.remove(i);
+        let start = self.items.len();
+        for (n, (line, centre)) in pieces.into_iter().enumerate() {
+            let mut li = it.clone();
+            li.uid = new_uid();
+            li.group = None;
+            li.name = format!("Line {}", n + 1);
+            li.text = Some(line);
+            if n > 0 {
+                // only the first line was bent along the curve
+                if let Some(o) = li.text_opts.as_mut() {
+                    o.curve = 0.0;
+                }
+            }
+            regen_text(&mut li);
+            li.set_center(centre);
+            self.items.push(li);
         }
         self.selection = (start..self.items.len()).collect();
     }
@@ -2479,7 +2803,7 @@ impl App {
                 Key::Cut(c) => (MatKind::Cut, c, size),
                 Key::Print => (MatKind::Print, Color32::from_rgb(0xe6, 0x51, 0x00), self.print_area()),
             };
-            let mut mat = Mat { kind, color, pieces: Vec::new(), overflow: false };
+            let mut mat = Mat { kind, color, pieces: Vec::new(), block_of: Vec::new(), overflow: false };
             let mine: Vec<&Vec<usize>> = blocks
                 .iter()
                 .filter(|(bk, _)| match bk {
@@ -2490,34 +2814,34 @@ impl App {
                 .collect();
             let bounds: Vec<Rect> = mine.iter().map(|ids| ids.iter().fold(Rect::NOTHING, |r, &i| r.union(self.items[i].world_bounds()))).collect();
             let sizes: Vec<Vec2> = bounds.iter().map(|b| b.size()).collect();
-            if self.project_type.keeps_layout() {
-                // projects with a design area keep every layer where it sits on the canvas, so
-                // the material can be placed on the mat to match the screen (Engrave, cards...)
-                for (ids, b) in mine.iter().zip(&bounds) {
-                    if b.left() < 0.0 || b.top() < 0.0 || b.right() > limit.x || b.bottom() > limit.y {
-                        mat.overflow = true;
-                    }
-                    for &i in ids.iter() {
-                        mat.pieces.push((i, Vec2::ZERO));
-                    }
-                }
+            // where each block starts: where it sits on the canvas (projects with a design area, so
+            // the material can be placed on the mat to match the screen: Engrave, cards...) or laid
+            // out in rows; then any move made by hand on the mat preview
+            let starts: Vec<Vec2> = if self.project_type.keeps_layout() {
+                vec![Vec2::ZERO; mine.len()]
             } else {
-                let (spots, overflow) = row_layout(&sizes, limit, MAT_GAP);
-                mat.overflow = overflow;
-                for ((ids, b), spot) in mine.iter().zip(&bounds).zip(spots) {
-                    let off = spot.to_vec2() - b.min.to_vec2();
-                    for &i in ids.iter() {
-                        mat.pieces.push((i, off));
-                    }
+                row_layout(&sizes, limit, MAT_GAP).0.into_iter().zip(&bounds).map(|(spot, b)| spot.to_vec2() - b.min.to_vec2()).collect()
+            };
+            for ((ids, b), start) in mine.iter().zip(&bounds).zip(starts) {
+                let key_uid = self.items[ids[0]].uid;
+                let off = start + self.mat_moves.get(&key_uid).copied().unwrap_or(Vec2::ZERO);
+                let placed = b.translate(off);
+                if placed.left() < -1e-3 || placed.top() < -1e-3 || placed.right() > limit.x + 1e-3 || placed.bottom() > limit.y + 1e-3 {
+                    mat.overflow = true;
+                }
+                for &i in ids.iter() {
+                    mat.pieces.push((i, off));
+                    mat.block_of.push(key_uid);
                 }
             }
             mats.push(mat);
         }
         if mats.is_empty() && blocks.iter().any(|(k, _)| k.is_none()) {
-            let mut mat = Mat { kind: MatKind::Cut, color: Color32::from_gray(200), pieces: Vec::new(), overflow: false };
+            let mut mat = Mat { kind: MatKind::Cut, color: Color32::from_gray(200), pieces: Vec::new(), block_of: Vec::new(), overflow: false };
             for (_, ids) in &blocks {
                 for &i in ids {
                     mat.pieces.push((i, Vec2::ZERO));
+                    mat.block_of.push(self.items[i].uid);
                 }
             }
             mats.push(mat);
@@ -3545,7 +3869,9 @@ impl eframe::App for App {
         }
         self.image_window(&ctx);
         self.offset_window(&ctx);
+        self.warp_window(&ctx);
         self.contour_window(&ctx);
+        self.colour_sync_window(&ctx);
 
         for a in acts {
             self.apply(a);
@@ -3829,6 +4155,29 @@ impl App {
                         }
                     }
                     ui.label(RichText::new("Tip: double-click any text on the canvas to type into it.").size(12.0).color(MUTED()));
+                    ui.add_space(10.0);
+                    ui.separator();
+                    section_title(ui, "Monogram", "Up to three initials, made into one grouped design.");
+                    ui.horizontal(|ui| {
+                        ui.label("Initials");
+                        let r = ui.add(egui::TextEdit::singleline(&mut self.monogram.0).desired_width(70.0).char_limit(3).font(FontId::proportional(16.0)));
+                        if r.changed() {
+                            self.monogram.0 = self.monogram.0.to_uppercase();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Style");
+                        segmented(ui, &mut self.monogram.1, &[(0, "Classic"), (1, "Block")]);
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Frame");
+                        segmented(ui, &mut self.monogram.2, &[(0, "None"), (1, "Circle"), (2, "Square")]);
+                    });
+                    ui.label(RichText::new("Classic makes the middle initial (the surname) bigger, as in a traditional monogram.").size(12.0).color(MUTED()));
+                    if secondary_button(ui, "Add monogram").clicked() {
+                        let (t, style, frame) = self.monogram.clone();
+                        self.add_monogram(&t, style, frame);
+                    }
                     ui.add_space(8.0);
                     let n = fonts::families().map(|f| f.len()).unwrap_or(0);
                     ui.label(
@@ -4020,6 +4369,9 @@ impl App {
                     });
                     if tool_chip(ui, "Offset", has).on_hover_text("Make an outline around the selection").clicked() {
                         acts.push(Act::Offset);
+                    }
+                    if tool_chip(ui, "Warp", has).on_hover_text("Bend the selection into an arch, bulge or wave").clicked() {
+                        acts.push(Act::Warp);
                     }
                     let (r, _) = ui.allocate_exact_size(vec2(1.0, 26.0), Sense::hover());
                     ui.painter().rect_filled(r, 0.0, BORDER());
@@ -4419,6 +4771,10 @@ impl App {
                     if tool_chip(ui, "Ungroup letters", true).on_hover_text("Make every letter its own layer").clicked() {
                         acts.push(Act::UngroupLetters);
                     }
+                    let lines = geometry::text_lines(&text).into_iter().filter(|l| !l.trim().is_empty()).count();
+                    if lines > 1 && tool_chip(ui, "Ungroup lines", true).on_hover_text("Make every line its own text layer").clicked() {
+                        acts.push(Act::UngroupLines);
+                    }
 
                     let text_changed = Some(text.clone()) != before_text;
                     if text_changed || o != before_opts {
@@ -4507,6 +4863,9 @@ impl App {
                         }
                         if tool_chip(ui, "Group", n > 1).clicked() {
                             acts.push(Act::Group);
+                        }
+                        if tool_chip(ui, "Colours", !self.items.is_empty()).on_hover_text("Colour Sync: move layers between colours (one mat per colour)").clicked() {
+                            self.colour_sync = !self.colour_sync;
                         }
                     });
                 });
@@ -4734,11 +5093,22 @@ impl App {
             }
         }
 
+        // warp preview
+        if let Some(t) = &self.warp_tool {
+            let b = self.selection_bounds();
+            for &i in &self.selection {
+                for c in geometry::warp(&self.items[i].world_contours(), (b.min, b.max), t.style, t.amount) {
+                    let pts: Vec<Pos2> = c.iter().map(|p| to_screen(*p)).collect();
+                    painter.extend(Shape::dashed_line(&pts, Stroke::new(1.6, ACCENT_DARK()), 6.0, 3.0));
+                }
+            }
+        }
+
         // offset preview
         if let Some(t) = &self.offset_tool {
             let parts: Vec<Vec<Contour>> = self.selection.iter().map(|&i| self.items[i].world_contours()).collect();
             let welded = geometry::weld(&parts);
-            for c in geometry::offset_contours(&welded, t.distance) {
+            for c in geometry::offset_contours_styled(&welded, t.distance, t.sharp) {
                 let pts: Vec<Pos2> = c.iter().map(|p| to_screen(*p)).collect();
                 painter.extend(Shape::dashed_line(&pts, Stroke::new(1.6, ACCENT_DARK()), 6.0, 3.0));
             }
@@ -4900,6 +5270,17 @@ impl App {
             painter.rect_filled(box_r, 6.0, SELECT.gamma_multiply(0.06));
             edit_carets = text_carets_world(it).into_iter().map(|(a, c)| (to_screen(a), to_screen(c))).collect();
             if let Some(te) = &self.text_edit {
+                // highlighted part of the text: one quad per character, following curved text too
+                if let Some((a, b)) = sel_range(te.caret, te.anchor) {
+                    let chars: Vec<char> = it.text.as_deref().unwrap_or("").chars().collect();
+                    for k in a..b.min(edit_carets.len().saturating_sub(1)) {
+                        if chars.get(k) == Some(&'\n') {
+                            continue;
+                        }
+                        let ((t0, b0), (t1, b1)) = (edit_carets[k], edit_carets[k + 1]);
+                        painter.add(Shape::convex_polygon(vec![t0, t1, b1, b0], SELECT.gamma_multiply(0.35), Stroke::NONE));
+                    }
+                }
                 let now = ui.input(|i| i.time);
                 let visible = ((now - te.since) % 1.0) < 0.6;
                 if let Some((a, c)) = edit_carets.get(te.caret.min(edit_carets.len().saturating_sub(1))) {
@@ -5138,8 +5519,13 @@ impl App {
                 let b = self.items[ei].world_bounds();
                 let box_r = Rect::from_min_max(to_screen(b.min), to_screen(b.max)).expand(6.0);
                 if box_r.contains(p) {
+                    let shift = ui.input(|i| i.modifiers.shift);
                     if let (Some(c), Some(te)) = (nearest_caret(&edit_carets, p), self.text_edit.as_mut()) {
+                        te.anchor = if shift { te.anchor.or(Some(te.caret)) } else { None };
                         te.caret = c;
+                        if te.anchor == Some(c) {
+                            te.anchor = None;
+                        }
                         te.since = now;
                     }
                     return;
@@ -5168,13 +5554,23 @@ impl App {
             // double-click a text layer to type straight into it, with the cursor where you clicked
             if let Some(p) = pointer {
                 if let Some(i) = hit_at(&self.items, to_world(p)).filter(|&i| self.items[i].is_text()) {
-                    if self.editing_index() != Some(i) {
+                    let was_editing = self.editing_index() == Some(i);
+                    if !was_editing {
                         self.start_text_edit(i, now);
                     }
                     let carets: Vec<(Pos2, Pos2)> =
                         text_carets_world(&self.items[i]).into_iter().map(|(a, c)| (to_screen(a), to_screen(c))).collect();
+                    let chars: Vec<char> = self.items[i].text.as_deref().unwrap_or("").chars().collect();
                     if let (Some(c), Some(te)) = (nearest_caret(&carets, p), self.text_edit.as_mut()) {
-                        te.caret = c;
+                        if was_editing {
+                            // double-click inside the text being typed: highlight that word
+                            let (a, b) = word_at(&chars, c);
+                            te.anchor = (a != b).then_some(a);
+                            te.caret = b;
+                        } else {
+                            te.caret = c;
+                            te.anchor = None;
+                        }
                         te.since = now;
                     }
                 }
@@ -5185,8 +5581,23 @@ impl App {
             let p = pointer.unwrap_or_default();
             let pan_mode = ui.input(|i| i.pointer.middle_down() || i.pointer.secondary_down() || i.key_down(Key::Space));
             self.drag = Drag::None;
+            // while typing, dragging inside the text highlights part of it instead of moving it
+            let text_hit = self.editing_index().and_then(|ei| {
+                let b = self.items[ei].world_bounds();
+                let box_r = Rect::from_min_max(to_screen(b.min), to_screen(b.max)).expand(6.0);
+                if box_r.contains(p) {
+                    nearest_caret(&edit_carets, p)
+                } else {
+                    None
+                }
+            });
             if pan_mode {
                 self.drag = Drag::Pan;
+            } else if let (Some(c), Some(te)) = (text_hit, self.text_edit.as_mut()) {
+                te.anchor = Some(c);
+                te.caret = c;
+                te.since = now;
+                self.drag = Drag::TextSelect;
             } else if let Some([_, rot, size, _]) = handles {
                 if near(rot) {
                     self.drag = Drag::Rotate;
@@ -5228,6 +5639,12 @@ impl App {
             match self.drag {
                 Drag::Pan => self.pan += delta,
                 Drag::Marquee => self.marquee_end = p,
+                Drag::TextSelect => {
+                    if let (Some(c), Some(te)) = (nearest_caret(&edit_carets, p), self.text_edit.as_mut()) {
+                        te.caret = c;
+                        te.since = now;
+                    }
+                }
                 Drag::Move => {
                     // move from where the drag began, so snapping never builds up
                     let total = (p - self.drag_start) / ppi;
@@ -5331,6 +5748,13 @@ impl App {
         }
         if select_mode && resp.drag_stopped() {
             self.snap_guides.clear();
+            if self.drag == Drag::TextSelect {
+                if let Some(te) = self.text_edit.as_mut() {
+                    if te.anchor == Some(te.caret) {
+                        te.anchor = None;
+                    }
+                }
+            }
             if self.drag == Drag::Marquee {
                 let r = Rect::from_two_pos(to_world(self.drag_start), to_world(self.marquee_end));
                 let inside: Vec<usize> = (0..self.items.len()).filter(|&i| self.items[i].visible && r.contains_rect(self.items[i].world_bounds())).collect();
@@ -5383,6 +5807,9 @@ impl App {
         if imp.dirty || imp.lines_for_print != imp.print || imp.lines_for_engrave != imp.engrave {
             if imp.dirty {
                 imp.mask = imaging::mask(&imp.pic, &imp.cleanup);
+                for &i in imp.erased.iter().flatten() {
+                    imp.mask[i] = false;
+                }
                 // kept pixels in colour, removed ones as a light checkerboard
                 let mut rgba = imp.pic.rgba.clone();
                 for (i, keep) in imp.mask.iter().enumerate() {
@@ -5460,6 +5887,20 @@ impl App {
                         ui.add(egui::Slider::new(&mut imp.cleanup.threshold, 10..=250).text("darkness kept"));
                     }
                     ui.checkbox(&mut imp.cleanup.invert, "Swap kept and removed");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut imp.erase_mode, "Click to erase").on_hover_text("Click an area of the picture to remove it and everything joined to it in a similar colour");
+                        if tool_chip(ui, "Undo erase", !imp.erased.is_empty()).clicked() {
+                            imp.erased.pop();
+                            imp.dirty = true;
+                        }
+                        if tool_chip(ui, "Clear", !imp.erased.is_empty()).clicked() {
+                            imp.erased.clear();
+                            imp.dirty = true;
+                        }
+                    });
+                    if imp.erase_mode {
+                        ui.add(egui::Slider::new(&mut imp.erase_tol, 0..=150).text("colour range"));
+                    }
                     if !imp.print {
                         ui.add(egui::Slider::new(&mut imp.cleanup.smooth, 0.3..=5.0).text("smoothing"));
                     }
@@ -5548,7 +5989,7 @@ impl App {
                     imp.pan = Vec2::ZERO;
                 }
                 for (r, result, label) in &panes {
-                    let resp = ui.interact(*r, egui::Id::unique(("upload-pane", *result)), Sense::drag());
+                    let resp = ui.interact(*r, egui::Id::unique(("upload-pane", *result)), Sense::click_and_drag());
                     let p = ui.painter_at(*r);
                     p.rect_filled(*r, 10.0, SUBTLE());
                     p.rect_stroke(*r, 10.0, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
@@ -5589,6 +6030,21 @@ impl App {
                     if resp.dragged() {
                         imp.pan += resp.drag_delta();
                     }
+                    if imp.erase_mode {
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+                        }
+                        if let (true, Some(mp)) = (resp.clicked(), resp.interact_pointer_pos()) {
+                            let q = (mp - tl) / s;
+                            if q.x >= 0.0 && q.y >= 0.0 && (q.x as usize) < imp.pic.w && (q.y as usize) < imp.pic.h {
+                                let region = imaging::erase_region(&imp.pic, (q.x as usize, q.y as usize), imp.erase_tol);
+                                if !region.is_empty() {
+                                    imp.erased.push(region);
+                                    imp.dirty = true;
+                                }
+                            }
+                        }
+                    }
                     // keep some of the picture in view
                     let size = img * fit_of(*r) * imp.zoom;
                     let limit = ((size - view.size()) / 2.0).max(Vec2::ZERO) + view.size() * 0.25;
@@ -5600,7 +6056,7 @@ impl App {
                 ui.allocate_rect(full, Sense::hover());
             });
         if save_svg {
-            match imaging::picture_to_svg(&imp.pic, &imp.cleanup, imp.width_in, imp.print) {
+            match imaging::picture_to_svg_masked(&imp.pic, &imp.cleanup, &imp.mask, imp.width_in, imp.print) {
                 Ok(svg) => {
                     let picked = rfd::FileDialog::new()
                         .set_title("Save as SVG")
@@ -5628,6 +6084,49 @@ impl App {
         }
     }
 
+    /// Warp: bend the selected layers together (their shared box is the warp area). Text becomes
+    /// outlines when warped, as in Design Space.
+    fn warp_window(&mut self, ctx: &egui::Context) {
+        let Some(t) = self.warp_tool.as_mut() else { return };
+        let mut open = true;
+        let mut apply = false;
+        egui::Window::new(RichText::new("Warp").strong())
+            .open(&mut open)
+            .default_width(300.0)
+            .default_pos(ctx.content_rect().center() + vec2(-150.0, -120.0))
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Bend the selection, shown dashed on the canvas. Text turns into outlines.").size(12.5).color(MUTED()));
+                segmented(ui, &mut t.style, &[(geometry::WarpStyle::Arch, "Arch"), (geometry::WarpStyle::Bulge, "Bulge"), (geometry::WarpStyle::Wave, "Wave")]);
+                ui.add(egui::Slider::new(&mut t.amount, -1.0..=1.0).text("amount").fixed_decimals(2));
+                if primary_button(ui, "Apply").clicked() {
+                    apply = true;
+                }
+            });
+        if apply {
+            let (style, amount) = (t.style, t.amount);
+            self.warp_tool = None;
+            if self.selection.is_empty() || amount == 0.0 {
+                return;
+            }
+            let b = self.selection_bounds();
+            self.snapshot();
+            for &i in &self.selection.clone() {
+                let old = self.items[i].clone();
+                let out = geometry::warp(&old.world_contours(), (b.min, b.max), style, amount);
+                if let Some(mut it) = Item::from_world(&old.name, out, old.color, old.op) {
+                    it.group = old.group;
+                    it.attach = old.attach;
+                    it.visible = old.visible;
+                    it.engrave = old.engrave;
+                    self.items[i] = it;
+                }
+            }
+        } else if !open {
+            self.warp_tool = None;
+        }
+    }
+
     fn offset_window(&mut self, ctx: &egui::Context) {
         let Some(t) = self.offset_tool.as_mut() else { return };
         let mut open = true;
@@ -5640,20 +6139,23 @@ impl App {
             .show(ctx, |ui| {
                 ui.label(RichText::new("An outline around (or inside) the selection, shown dashed on the canvas.").size(12.5).color(MUTED()));
                 ui.add(egui::Slider::new(&mut t.distance, -1.0..=1.0).text("distance (in)").fixed_decimals(3));
-                ui.label(RichText::new("Corners are rounded.").size(12.0).color(MUTED()));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Corners").size(12.5));
+                    segmented(ui, &mut t.sharp, &[(false, "Rounded"), (true, "Sharp")]);
+                });
                 if primary_button(ui, "Apply").clicked() {
                     apply = true;
                 }
             });
         if apply {
-            let d = t.distance;
+            let (d, sharp) = (t.distance, t.sharp);
             self.offset_tool = None;
             if self.selection.is_empty() {
                 return;
             }
             let parts: Vec<Vec<Contour>> = self.selection.iter().map(|&i| self.items[i].world_contours()).collect();
             let welded = geometry::weld(&parts);
-            let out = geometry::offset_contours(&welded, d);
+            let out = geometry::offset_contours_styled(&welded, d, sharp);
             let c = self.next_color();
             if let Some(it) = Item::from_world("Offset", out, [c.r(), c.g(), c.b()], Operation::Cut) {
                 self.snapshot();
@@ -5663,6 +6165,117 @@ impl App {
             }
         } else if !open {
             self.offset_tool = None;
+        }
+    }
+
+    /// Colour Sync (as in Design Space): every cut colour in the design with its layers. Moving a
+    /// layer (or a whole colour) onto another colour puts it on that colour's mat, so fewer mats and
+    /// fewer material changes are needed.
+    fn colour_sync_window(&mut self, ctx: &egui::Context) {
+        if !self.colour_sync {
+            return;
+        }
+        let mut colours: Vec<([u8; 3], Vec<usize>)> = Vec::new();
+        for (i, it) in self.items.iter().enumerate() {
+            if !it.visible || it.op != Operation::Cut {
+                continue;
+            }
+            match colours.iter_mut().find(|(c, _)| *c == it.color) {
+                Some((_, v)) => v.push(i),
+                None => colours.push((it.color, vec![i])),
+            }
+        }
+        let mut open = true;
+        // (layers to recolour, new colour)
+        let mut change: Option<(Vec<usize>, [u8; 3])> = None;
+        let mut pick: Option<usize> = None;
+        let swatch = |ui: &mut Ui, c: [u8; 3], size: f32| {
+            let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+            ui.painter().rect_filled(r, 4.0, Color32::from_rgb(c[0], c[1], c[2]));
+            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, BORDER()), StrokeKind::Inside);
+        };
+        egui::Window::new(RichText::new("Colour Sync").strong())
+            .open(&mut open)
+            .default_width(320.0)
+            .default_pos(ctx.content_rect().right_top() + vec2(-640.0, 90.0))
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} cut colour(s), so {} cut mat(s). Move layers to another colour to cut them on the same mat.",
+                        colours.len(),
+                        colours.len()
+                    ))
+                    .size(12.5)
+                    .color(MUTED()),
+                );
+                ui.add_space(6.0);
+                if colours.is_empty() {
+                    ui.label("No cut layers yet.");
+                }
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                    for (k, (c, layers)) in colours.iter().enumerate() {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            swatch(ui, *c, 18.0);
+                            ui.label(RichText::new(format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])).strong());
+                            ui.label(RichText::new(format!("{} layer(s)", layers.len())).color(MUTED()));
+                            if colours.len() > 1 {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.menu_button("Move all to", |ui| {
+                                        for (other, _) in colours.iter().filter(|(o, _)| o != c) {
+                                            ui.horizontal(|ui| {
+                                                swatch(ui, *other, 14.0);
+                                                if ui.button(format!("#{:02X}{:02X}{:02X}", other[0], other[1], other[2])).clicked() {
+                                                    change = Some((layers.clone(), *other));
+                                                    ui.close();
+                                                }
+                                            });
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                        for &i in layers {
+                            ui.horizontal(|ui| {
+                                ui.add_space(26.0);
+                                let sel = self.selection.contains(&i);
+                                if ui.selectable_label(sel, &self.items[i].name).clicked() {
+                                    pick = Some(i);
+                                }
+                                if colours.len() > 1 {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.push_id((k, i), |ui| {
+                                            ui.menu_button("Move to", |ui| {
+                                                for (other, _) in colours.iter().filter(|(o, _)| o != c) {
+                                                    ui.horizontal(|ui| {
+                                                        swatch(ui, *other, 14.0);
+                                                        if ui.button(format!("#{:02X}{:02X}{:02X}", other[0], other[1], other[2])).clicked() {
+                                                            change = Some((vec![i], *other));
+                                                            ui.close();
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                        });
+                                    });
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+        if let Some(i) = pick {
+            self.selection = vec![i];
+        }
+        if let Some((layers, to)) = change {
+            self.snapshot();
+            for i in layers {
+                self.items[i].color = to;
+            }
+        }
+        if !open {
+            self.colour_sync = false;
         }
     }
 
@@ -6026,7 +6639,7 @@ impl App {
             let title_h = 34.0;
             let k = ((avail.height() - title_h - 40.0) / (ms.y + 1.0)).min((avail.width() - 20.0) / (ms.x + 1.0)).max(4.0);
             let mat_rect = Rect::from_center_size(avail.center() + vec2(0.0, title_h / 2.0), (ms + vec2(1.0, 1.0)) * k);
-            let p = ui.painter();
+            let p = &ui.painter().clone();
             if let Some(m) = mats.get(self.mat_index) {
                 p.circle_filled(pos2(mat_rect.left() + 7.0, mat_rect.top() - 20.0), 6.0, m.color);
                 let what = if print { "Print then cut page".to_string() } else { MATERIALS[self.material].name.to_string() };
@@ -6074,6 +6687,45 @@ impl App {
                     for (i, off) in &m.pieces {
                         let it = &self.items[*i];
                         draw_item(p, it, &to_s, *off, mirror, self.textures.get(&it.uid).map(|t| t.id()), self.engrave_cache.get(&it.uid).map(|e| e.1.as_slice()));
+                    }
+                    // drag a piece to place it on the mat by hand (it then cuts where it's shown)
+                    let on_screen = |i: usize, off: Vec2| -> Rect {
+                        let b = self.items[i].world_bounds().translate(off);
+                        let (a, c) = match mirror {
+                            Some(w) => (pos2(w - b.max.x, b.min.y), pos2(w - b.min.x, b.max.y)),
+                            None => (b.min, b.max),
+                        };
+                        Rect::from_min_max(to_s(a), to_s(c))
+                    };
+                    let resp = ui.interact(sticky, egui::Id::new("mat-preview-drag"), Sense::drag());
+                    let hover = ui.input(|i| i.pointer.hover_pos());
+                    let hit = |pt: Pos2| m.pieces.iter().zip(&m.block_of).rev().find(|((i, off), _)| on_screen(*i, *off).expand(3.0).contains(pt)).map(|(_, k)| *k);
+                    if let Some(hp) = hover.filter(|_| resp.hovered()) {
+                        if let Some(key) = self.mat_drag.or_else(|| hit(hp)) {
+                            for ((i, off), _) in m.pieces.iter().zip(&m.block_of).filter(|(_, k)| **k == key) {
+                                p.rect_stroke(on_screen(*i, *off).expand(2.0), 3.0, Stroke::new(1.5, SELECT), StrokeKind::Outside);
+                            }
+                            ui.ctx().set_cursor_icon(if self.mat_drag.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                        }
+                    }
+                    if resp.drag_started() {
+                        self.mat_drag = resp.interact_pointer_pos().and_then(|pt| hit(pt));
+                    }
+                    if let (true, Some(key)) = (resp.dragged(), self.mat_drag) {
+                        let mut d = resp.drag_delta() / k;
+                        if mirror.is_some() {
+                            d.x = -d.x;
+                        }
+                        *self.mat_moves.entry(key).or_insert(Vec2::ZERO) += d;
+                    }
+                    if resp.drag_stopped() {
+                        self.mat_drag = None;
+                    }
+                    if !self.mat_moves.is_empty() {
+                        let chip = Rect::from_min_size(pos2(mat_rect.right() - 130.0, mat_rect.top() - 32.0), vec2(130.0, 24.0));
+                        if ui.put(chip, egui::Button::new("Reset positions")).on_hover_text("Undo pieces moved by hand on the mats").clicked() {
+                            self.mat_moves.clear();
+                        }
                     }
                     if m.overflow {
                         let msg = "Some pieces don't fit on this mat. Try the 12 x 24 in mat or make them smaller.";
@@ -6421,24 +7073,62 @@ mod tests {
     fn typing_on_the_canvas() {
         let mut chars: Vec<char> = "Hllo".chars().collect();
         let mut caret = 1;
-        apply_typing(&mut chars, &mut caret, &[egui::Event::Text("e".into())]);
+        let mut anchor: Option<usize> = None;
+        apply_typing(&mut chars, &mut caret, &mut anchor, &[egui::Event::Text("e".into())]);
         assert_eq!(chars.iter().collect::<String>(), "Hello");
         assert_eq!(caret, 2);
         // to the end, new line, more text
-        apply_typing(&mut chars, &mut caret, &[key(Key::End), key(Key::Enter), egui::Event::Text("you".into())]);
+        apply_typing(&mut chars, &mut caret, &mut anchor, &[key(Key::End), key(Key::Enter), egui::Event::Text("you".into())]);
         assert_eq!(chars.iter().collect::<String>(), "Hello\nyou");
         // up keeps the column, backspace removes before the cursor
-        apply_typing(&mut chars, &mut caret, &[key(Key::ArrowUp), key(Key::Backspace)]);
+        apply_typing(&mut chars, &mut caret, &mut anchor, &[key(Key::ArrowUp), key(Key::Backspace)]);
         assert_eq!(chars.iter().collect::<String>(), "Helo\nyou");
         assert_eq!(caret, 2);
         // delete after the cursor, home, escape finishes
-        let (_, finish) = apply_typing(&mut chars, &mut caret, &[key(Key::Delete), key(Key::Home), key(Key::Escape)]);
+        let finish = apply_typing(&mut chars, &mut caret, &mut anchor, &[key(Key::Delete), key(Key::Home), key(Key::Escape)]).finish;
         assert_eq!(chars.iter().collect::<String>(), "Heo\nyou");
         assert_eq!(caret, 0);
         assert!(finish);
         // paste keeps new lines
         let mut caret = 3;
-        apply_typing(&mut chars, &mut caret, &[egui::Event::Paste("!\n".into())]);
+        apply_typing(&mut chars, &mut caret, &mut anchor, &[egui::Event::Paste("!\n".into())]);
         assert_eq!(chars.iter().collect::<String>(), "Heo!\n\nyou");
+    }
+
+    fn shift(k: Key) -> egui::Event {
+        egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::SHIFT }
+    }
+
+    #[test]
+    fn selecting_part_of_the_text() {
+        let mut chars: Vec<char> = "Hello world".chars().collect();
+        let (mut caret, mut anchor) = (0usize, None);
+        // Shift+End highlights the line; typing replaces it
+        apply_typing(&mut chars, &mut caret, &mut anchor, &[shift(Key::End)]);
+        assert_eq!(sel_range(caret, anchor), Some((0, 11)));
+        // a mouse-style selection of "world" (anchor 6, caret 11): copy, then cut
+        let (mut caret, mut anchor) = (11usize, Some(6usize));
+        let out = apply_typing(&mut chars, &mut caret, &mut anchor, &[egui::Event::Copy]);
+        assert_eq!(out.copied.as_deref(), Some("world"));
+        let out = apply_typing(&mut chars, &mut caret, &mut anchor, &[egui::Event::Cut]);
+        assert_eq!(out.copied.as_deref(), Some("world"));
+        assert_eq!(chars.iter().collect::<String>(), "Hello ");
+        assert_eq!((caret, anchor), (6, None));
+        // Ctrl+A then typing replaces everything
+        let ctrl_a = egui::Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND };
+        apply_typing(&mut chars, &mut caret, &mut anchor, &[ctrl_a, egui::Event::Text("Hi".into())]);
+        assert_eq!(chars.iter().collect::<String>(), "Hi");
+        // Backspace removes just the selection; Left collapses to its start
+        let mut chars: Vec<char> = "abcdef".chars().collect();
+        let (mut caret, mut anchor) = (4usize, Some(2usize));
+        apply_typing(&mut chars, &mut caret, &mut anchor, &[key(Key::Backspace)]);
+        assert_eq!(chars.iter().collect::<String>(), "abef");
+        let (mut caret, mut anchor) = (3usize, Some(1usize));
+        apply_typing(&mut chars, &mut caret, &mut anchor, &[key(Key::ArrowLeft)]);
+        assert_eq!((caret, anchor), (1, None));
+        // double-click picks the word under the cursor
+        let w: Vec<char> = "one two  three".chars().collect();
+        assert_eq!(word_at(&w, 5), (4, 7));
+        assert_eq!(word_at(&w, 8), (8, 8));
     }
 }

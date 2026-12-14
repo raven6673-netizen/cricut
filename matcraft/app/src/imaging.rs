@@ -51,6 +51,46 @@ fn background_colour(p: &Picture) -> [u8; 3] {
     [(acc[0] / 4) as u8, (acc[1] / 4) as u8, (acc[2] / 4) as u8]
 }
 
+/// The pixels connected to `seed` (4-way) whose colour is within `tolerance` (largest channel
+/// difference) of the seed's colour: the area a click with the eraser removes, as in Design Space's
+/// "click to erase". Transparent pixels count as one colour.
+pub fn erase_region(p: &Picture, seed: (usize, usize), tolerance: u8) -> Vec<usize> {
+    let (w, h) = (p.w, p.h);
+    if seed.0 >= w || seed.1 >= h {
+        return Vec::new();
+    }
+    let at = |i: usize| -> [i32; 4] {
+        let q = &p.rgba[i * 4..i * 4 + 4];
+        if q[3] < 40 {
+            [0, 0, 0, 0]
+        } else {
+            [q[0] as i32, q[1] as i32, q[2] as i32, 255]
+        }
+    };
+    let s0 = seed.1 * w + seed.0;
+    let base = at(s0);
+    let tol = tolerance as i32;
+    let close = |i: usize| {
+        let c = at(i);
+        (c[3] == 0) == (base[3] == 0) && (0..3).all(|k| (c[k] - base[k]).abs() <= tol)
+    };
+    let mut seen = vec![false; w * h];
+    let mut out = Vec::new();
+    let mut stack = vec![s0];
+    seen[s0] = true;
+    while let Some(i) = stack.pop() {
+        out.push(i);
+        let (x, y) = (i % w, i / w);
+        for (ok, j) in [(x > 0, i.wrapping_sub(1)), (x + 1 < w, i + 1), (y > 0, i.wrapping_sub(w)), (y + 1 < h, i + w)] {
+            if ok && !seen[j] && close(j) {
+                seen[j] = true;
+                stack.push(j);
+            }
+        }
+    }
+    out
+}
+
 /// Which pixels belong to the design.
 pub fn mask(p: &Picture, c: &Cleanup) -> Vec<bool> {
     let bg = background_colour(p);
@@ -296,7 +336,12 @@ pub fn vectorize_to_svg(p: &Picture, c: &Cleanup, width_in: f32) -> Result<Strin
 /// Turn a picture into SVG text at the given width in inches: traced outlines (cut image), or the
 /// cleaned picture with a cut line around it (print then cut).
 pub fn picture_to_svg(p: &Picture, c: &Cleanup, width_in: f32, print: bool) -> Result<String, String> {
-    let m = mask(p, c);
+    picture_to_svg_masked(p, c, &mask(p, c), width_in, print)
+}
+
+/// [`picture_to_svg`] with a ready-made mask (e.g. after areas were erased by clicking).
+pub fn picture_to_svg_masked(p: &Picture, c: &Cleanup, m: &[bool], width_in: f32, print: bool) -> Result<String, String> {
+    let m = m.to_vec();
     let scale = width_in / p.w.max(1) as f32;
     if print {
         let outline = print_outline(p, &m);
@@ -563,6 +608,19 @@ mod tests {
                 p.rgba[i..i + 3].copy_from_slice(&c);
             }
         }
+    }
+
+    #[test]
+    fn erase_region_takes_only_the_connected_similar_area() {
+        // two separate pink blocks on white: clicking one erases just that block
+        let mut p = canvas(60, 20);
+        fill(&mut p, 2, 2, 18, 18, [250, 120, 160]);
+        fill(&mut p, 40, 2, 56, 18, [250, 120, 160]);
+        let r = erase_region(&p, (10, 10), 30);
+        assert_eq!(r.len(), 16 * 16);
+        assert!(r.iter().all(|&i| i % 60 < 20));
+        // clicking the white background takes all the white around both blocks
+        assert_eq!(erase_region(&p, (0, 0), 30).len(), 60 * 20 - 2 * 16 * 16);
     }
 
     #[test]
