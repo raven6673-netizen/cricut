@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>MatCraft User Guide</title><style>
+<html lang="en"><head><meta charset="utf-8"><title>Kerf User Guide</title><style>
 body{font:16px/1.55 'Segoe UI',system-ui,sans-serif;color:#222;background:#fafafa;margin:0}
 main{max-width:920px;margin:0 auto;padding:24px 32px 80px;background:#fff;box-shadow:0 0 12px #0001}
 h1{color:#0a6b4f}h2{border-bottom:2px solid #0a6b4f33;padding-bottom:4px;margin-top:2.2em}
@@ -11,11 +11,12 @@ blockquote{border-left:4px solid #0a6b4f;margin:12px 0;padding:4px 14px;backgrou
 a{color:#0a6b4f}
 </style></head>
 <body><main>
-<h1 id="matcraft-user-guide">MatCraft User Guide</h1>
-<p>MatCraft is a desktop app for designing projects and cutting, drawing, scoring and engraving them on a Cricut Maker. It runs on your own computer, needs no account and works without an internet connection. Your designs are saved as files on your computer.</p>
+<h1 id="kerf-user-guide">Kerf User Guide</h1>
+<p>&lt;img src="images/kerf-logo.png" alt="Kerf logo" width="96"&gt;</p>
+<p>Kerf is a desktop app for designing projects and cutting, drawing, scoring and engraving them on a Cricut Maker. It runs on your own computer, needs no account and works without an internet connection. Your designs are saved as files on your computer.</p>
 <p>This guide covers every part of the app, with step-by-step tutorials. If you are new, read <strong><a href="#1-getting-started">Getting started</a></strong> and <strong><a href="#2-a-tour-of-the-window">A tour of the window</a></strong>, then do <strong><a href="#tutorial-1-your-first-cut-a-vinyl-name-decal">Tutorial 1</a></strong>.</p>
-<p>This guide is installed with the app: click <strong>Help</strong> at the top right of the MatCraft window to open it in your web browser.</p>
-<p><img src="images/canvas.png" alt="The MatCraft design screen"></p>
+<p>This guide is installed with the app: click <strong>Help</strong> at the top right of the Kerf window to open it in your web browser.</p>
+<p><img src="images/canvas.png" alt="The Kerf design screen"></p>
 <hr>
 <h2 id="contents">Contents</h2>
 <ol><li><a href="#1-getting-started">Getting started</a>
@@ -43,29 +44,30 @@ a{color:#0a6b4f}
 <h2 id="1-getting-started">1. Getting started</h2>
 <h3 id="what-you-need">What you need</h3>
 <ul><li>A Cricut Maker (the original Maker, Maker 3 or Maker 5), with its power cable and its USB cable.
-</li><li>A Windows PC, or a Linux PC (MatCraft is tested on Bazzite).
-</li><li>Design Space installed and signed in <strong>once</strong> on the same computer. MatCraft never uses Design Space to cut, but the Maker only accepts encrypted commands, and MatCraft reads the key it needs from the Design Space profile on your computer. You do this once (see <a href="#13-connecting-your-machine">Connecting your machine</a>).
+</li><li>A Windows PC, or a Linux PC (Kerf is tested on Bazzite).
+</li><li>Design Space installed and signed in <strong>once</strong> on the same computer. Kerf never uses Design Space to cut, but the Maker only accepts encrypted commands, and Kerf reads the key it needs from the Design Space profile on your computer. You do this once (see <a href="#13-connecting-your-machine">Connecting your machine</a>).
 </li></ul>
 <h3 id="installing-on-windows">Installing on Windows</h3>
-<ol><li>Get the MatCraft source folder and open PowerShell in <code>matcraft\app</code>.
+<ol><li>Get the Kerf source folder and open PowerShell in <code>matcraft\app</code>.
 </li><li>Download the font library (about 2,100 font families, 2.3 GB; you only need to do this once):
 <pre class="powershell"><code>powershell -ExecutionPolicy Bypass -File .\fetch-fonts.ps1</code></pre>
-</li><li>Close MatCraft if it is running, then build and install it:
+</li><li>Close Kerf if it is running, then build and install it:
 <pre class="powershell"><code>powershell -ExecutionPolicy Bypass -File .\install-windows.ps1</code></pre>
 </li></ol>
-<p>MatCraft is installed to <code>%LOCALAPPDATA%\Programs\MatCraft</code>, with its fonts in a <code>fonts</code> folder beside it. Run the same install command again to update.</p>
-<h3 id="where-matcraft-keeps-things">Where MatCraft keeps things</h3>
+<p>Kerf is installed to <code>%LOCALAPPDATA%\Programs\Kerf</code>, with its fonts in a <code>fonts</code> folder beside it, and a <strong>Kerf</strong> shortcut with the Kerf logo is put on your desktop and in the Start menu. Run the same install command again to update.</p>
+<blockquote><p><strong>Used Kerf when it was called MatCraft?</strong> Nothing is lost. Kerf keeps using your old <code>Documents\MatCraft</code> and <code>%APPDATA%\matcraft</code> folders while no <code>Kerf</code> ones exist, and opens <code>.matcraft.json</code> projects; new projects are saved as <code>.kerf.json</code>. The installer moves the font library from the old <code>Programs\MatCraft</code> folder; you can delete what is left there.</p></blockquote>
+<h3 id="where-kerf-keeps-things">Where Kerf keeps things</h3>
 <table><thead><tr><th>What</th><th>Where</th></tr></thead><tbody>
-<tr><td>Your projects ("My Stuff")</td><td><code>Documents\MatCraft</code></td></tr>
-<tr><td>Settings, your machine and the machine log</td><td><code>%APPDATA%\matcraft</code> (Windows) or <code>~/.config/matcraft</code> (Linux)</td></tr>
-<tr><td>The program and its fonts</td><td><code>%LOCALAPPDATA%\Programs\MatCraft</code></td></tr>
+<tr><td>Your projects ("My Stuff")</td><td><code>Documents\Kerf</code></td></tr>
+<tr><td>Settings, your machine and the machine log</td><td><code>%APPDATA%\kerf</code> (Windows) or <code>~/.config/kerf</code> (Linux)</td></tr>
+<tr><td>The program and its fonts</td><td><code>%LOCALAPPDATA%\Programs\Kerf</code></td></tr>
 </tbody></table>
 <p>You can see both folders in <strong>Settings → General</strong> and <strong>Settings → System</strong>.</p>
 <hr>
 <h2 id="2-a-tour-of-the-window">2. A tour of the window</h2>
 <p><img src="images/shapes.png" alt="The parts of the design screen"></p>
 <p>From top to bottom:</p>
-<ul><li><strong>Header.</strong> The MatCraft name (click the project name under it to rename the project), <strong>Home</strong>, the three steps <strong>Design → Prepare mats → Cut</strong>, a light/dark switch, the machine status (click it to open the Machine panel), <strong>Settings</strong>, <strong>Save</strong>, and <strong>Make it &gt;</strong>, which takes your design to Prepare mats.
+<ul><li><strong>Header.</strong> The Kerf name (click the project name under it to rename the project), <strong>Home</strong>, the three steps <strong>Design → Prepare mats → Cut</strong>, a light/dark switch, the machine status (click it to open the Machine panel), <strong>Settings</strong>, <strong>Save</strong>, and <strong>Make it &gt;</strong>, which takes your design to Prepare mats.
 </li><li><strong>Tabs.</strong> Each open project has a tab. <strong>+</strong> opens a new one. See <a href="#tabs">Tabs</a>.
 </li><li><strong>Edit bar.</strong> Undo and redo, the <strong>Edit</strong>, <strong>Align</strong>, <strong>Arrange</strong> and <strong>Flip</strong> menus, <strong>Offset</strong>, <strong>Warp</strong>, the selected layer's operation (Cut, Draw…) and colour, and its <strong>Size</strong>, <strong>Rotate</strong> and <strong>Position</strong>.
 </li><li><strong>Tool bars</strong> appear under the edit bar when they apply: the <strong>Text</strong> bar for text, the <strong>Engrave</strong> bar for engrave layers, the <strong>Print</strong> bar for print then cut layers.
@@ -117,7 +119,7 @@ a{color:#0a6b4f}
 <p><strong>My Stuff</strong> lists every project saved in your projects folder, with a picture of each. Search by name, <strong>Refresh</strong>, <strong>Open a file…</strong> from anywhere, or start a <strong>New Project</strong>. Click a project to open it.</p>
 <p><img src="images/my-stuff.png" alt="My Stuff"></p>
 <h3 id="tabs">Tabs</h3>
-<p>You can have several projects open at once. Each has its own tab above the edit bar; click a tab to switch, <strong>+</strong> to open a new one, and <strong>×</strong> to close one. If a project has unsaved changes, MatCraft asks before closing its tab. Opening a project that is already open brings its tab to the front.</p>
+<p>You can have several projects open at once. Each has its own tab above the edit bar; click a tab to switch, <strong>+</strong> to open a new one, and <strong>×</strong> to close one. If a project has unsaved changes, Kerf asks before closing its tab. Opening a project that is already open brings its tab to the front.</p>
 <p><img src="images/tabs.png" alt="Three projects open in tabs"></p>
 <hr>
 <h2 id="4-adding-to-your-design">4. Adding to your design</h2>
@@ -150,7 +152,7 @@ a{color:#0a6b4f}
 <p>When a text layer is selected, the Text bar shows:</p>
 <ul><li>the words;
 </li><li>the <strong>font</strong> (see below);
-</li><li><strong>B</strong> (bold) and <strong>I</strong> (italic). If the font has no bold or italic of its own, MatCraft makes one;
+</li><li><strong>B</strong> (bold) and <strong>I</strong> (italic). If the font has no bold or italic of its own, Kerf makes one;
 </li><li><strong>Letter</strong> spacing and <strong>Line</strong> spacing;
 </li><li>alignment: <strong>Left</strong>, <strong>Center</strong>, <strong>Right</strong>;
 </li><li><strong>Curve</strong>: bends the text along an arc (positive bends up, negative down);
@@ -164,18 +166,18 @@ a{color:#0a6b4f}
 <p>Click the font name in the Text bar. The list shows each font's name <strong>written in that font</strong>, followed by its name in brackets.</p>
 <p><img src="images/font-list.png" alt="The font list"></p>
 <ul><li>Type to search. <strong>Up</strong> and <strong>Down</strong> try each font live on your text; <strong>Page Up/Down</strong> jump ten at a time; <strong>Enter</strong> keeps the font; <strong>Esc</strong> goes back to the one you had.
-</li><li>MatCraft comes with about 2,100 font families from Google Fonts, all free to use, plus the fonts on your computer.
+</li><li>Kerf comes with about 2,100 font families from Google Fonts, all free to use, plus the fonts on your computer.
 </li><li><strong>Load a font file…</strong> adds a TTF or OTF font of your own.
 </li></ul>
 <h3 id="writing-fonts-for-pens">Writing fonts for pens</h3>
-<p>Fonts marked with a <strong>pencil</strong> in the list are writing fonts: each letter is a single line, drawn by a pen rather than cut as an outline. MatCraft includes <strong>ZnikoSL</strong>. Choosing a writing font switches the layer to <strong>Draw</strong> automatically.</p>
+<p>Fonts marked with a <strong>pencil</strong> in the list are writing fonts: each letter is a single line, drawn by a pen rather than cut as an outline. Kerf includes <strong>ZnikoSL</strong>. Choosing a writing font switches the layer to <strong>Draw</strong> automatically.</p>
 <p><img src="images/pen-font.png" alt="Text in a single-line writing font, set to Draw"></p>
 <p>You can load other single-line fonts (SVG-in-OpenType single-line fonts) with <strong>Load a font file…</strong>.</p>
 <hr>
 <h2 id="6-uploading-pictures-and-files">6. Uploading pictures and files</h2>
 <p>Click <strong>Upload</strong> in the left bar. You can bring in:</p>
 <ul><li><strong>SVG</strong> and <strong>DXF</strong> drawings: they come in as outlines, one layer per colour;
-</li><li><strong>PNG, JPG, BMP, GIF or WebP</strong> pictures: they open the upload window, where MatCraft turns them into cut lines.
+</li><li><strong>PNG, JPG, BMP, GIF or WebP</strong> pictures: they open the upload window, where Kerf turns them into cut lines.
 </li></ul>
 <p>Drop files onto the drawer (or anywhere on the window), click <strong>Choose files…</strong>, or type a file's path (or paste SVG text) and click <strong>Upload this</strong>.</p>
 <p><img src="images/upload-drawer.png" alt="The Upload drawer"></p>
@@ -287,7 +289,7 @@ a{color:#0a6b4f}
 <p><img src="images/patterns.png" alt="Ten pattern fills"></p>
 <p>The pattern keeps its size when you resize the layer. It prints exactly as it shows:</p>
 <p><img src="images/print-mat.png" alt="The same patterns on the print then cut page"></p>
-<blockquote><p><strong>Note:</strong> MatCraft prepares and saves the print page (Prepare mats → <strong>Save mats as SVG files</strong>, then print it at 100 %). Cutting printed sheets automatically, using the sensor marks, is not finished yet.</p></blockquote>
+<blockquote><p><strong>Note:</strong> Kerf prepares and saves the print page (Prepare mats → <strong>Save mats as SVG files</strong>, then print it at 100 %). Cutting printed sheets automatically, using the sensor marks, is not finished yet.</p></blockquote>
 <hr>
 <h2 id="11-engraving">11. Engraving</h2>
 <p>Choose the <strong>Engrave</strong> project type (everything you add to it is engraved), or set any layer to <strong>Engrave</strong>. The <strong>Engrave</strong> bar then sets how it's engraved:</p>
@@ -301,11 +303,11 @@ a{color:#0a6b4f}
 <h2 id="12-prepare-mats">12. Prepare mats</h2>
 <p>Click <strong>Make it &gt;</strong> to prepare your mats.</p>
 <p><img src="images/prepare-mats.png" alt="Prepare mats"></p>
-<p><strong>The mats</strong> (left). MatCraft makes one mat for each cut colour, and a print then cut page if you have printed layers. Click a mat to see it. The count turns red if something doesn't fit.</p>
+<p><strong>The mats</strong> (left). Kerf makes one mat for each cut colour, and a print then cut page if you have printed layers. Click a mat to see it. The count turns red if something doesn't fit.</p>
 <p><strong>The mat</strong> (middle). Your pieces are laid out on the mat, leaving a margin. You can:</p>
 <ul><li><strong>drag a piece</strong> to place it by hand. It is cut exactly where you put it.
 </li><li><strong>move a piece to another mat</strong>: click it (or right-click it) and choose <strong>Move to another mat</strong> → any other mat, or <strong>A new mat</strong>. The piece keeps its colour and goes into the next free spot.
-</li><li><strong>Reset positions</strong> puts every piece back where MatCraft placed it.
+</li><li><strong>Reset positions</strong> puts every piece back where Kerf placed it.
 </li></ul>
 <table><thead><tr><th>A piece moved by hand</th><th>The star moved onto the heart's mat</th></tr></thead><tbody>
 <tr><td><img src="images/mat-move.png" alt="A piece placed by hand"></td><td><img src="images/mat-between.png" alt="Moving a piece to another mat"></td></tr>
@@ -322,7 +324,7 @@ a{color:#0a6b4f}
 <p>Click the machine status in the header (or <strong>Machine</strong> in the left bar) to open the <strong>Machine</strong> panel.</p>
 <p><img src="images/machine.png" alt="The Machine panel"></p>
 <h3 id="first-time-the-encryption-key">First time: the encryption key</h3>
-<p>The Maker only accepts encrypted commands. MatCraft reads the key from your Design Space profile:</p>
+<p>The Maker only accepts encrypted commands. Kerf reads the key from your Design Space profile:</p>
 <ol><li>Make sure Design Space has run and signed in on this computer at least once.
 </li><li>In the Machine panel, open <strong>Encryption</strong> and click <strong>Import from Design Space profile</strong>.
 </li></ol>
@@ -336,14 +338,14 @@ a{color:#0a6b4f}
 </li></ul>
 <p>Click <strong>Connect</strong>. The status turns green and shows <strong>Ready for commands</strong>.</p>
 <p><img src="images/machine-demo.png" alt="Connected (here to the demo machine)"></p>
-<p><strong>Serial number &amp; activation</strong> reads the machine's serial number over USB. MatCraft never pretends to be another machine: using someone else's serial would stop their machine working, so it isn't offered.</p>
+<p><strong>Serial number &amp; activation</strong> reads the machine's serial number over USB. Kerf never pretends to be another machine: using someone else's serial would stop their machine working, so it isn't offered.</p>
 <h3 id="other-things-in-the-machine-panel">Other things in the Machine panel</h3>
 <ul><li><strong>Cut pressure</strong> and <strong>Mat margin</strong>: advanced overrides. Leave the margin at 0.25 in to match Design Space's placement.
 </li><li><strong>Load / unload mat</strong>: feeds a mat in or ejects it (the same as the machine's Load button).
 </li><li><strong>Commands</strong>: maintenance commands such as <strong>Home the blade turn</strong> and <strong>Wake / flush</strong>.
 </li><li>The <strong>log</strong> at the bottom shows every message to and from the machine. It is also saved to <code>machine-log.txt</code> in the settings folder, which helps if something goes wrong.
 </li></ul>
-<p>Tick <strong>Autoconnect</strong> in Settings → Machines to connect when MatCraft starts.</p>
+<p>Tick <strong>Autoconnect</strong> in Settings → Machines to connect when Kerf starts.</p>
 <hr>
 <h2 id="14-cutting">14. Cutting</h2>
 <ol><li>In <strong>Prepare mats</strong>, check the <strong>Material</strong> and <strong>Load these tools</strong>.
@@ -353,13 +355,13 @@ a{color:#0a6b4f}
 </li></ol>
 <p><img src="images/cut-progress.png" alt="Cutting in progress"></p>
 <p>While it cuts, keep the machine powered and don't move the mat. <strong>Stop cutting</strong> stops it.</p>
-<p>If the design uses more than one tool (for example <strong>Draw</strong> and <strong>Cut</strong>), each is done in its own pass. Between passes MatCraft tells you which tool to load; change it and press <strong>Continue</strong>.</p>
+<p>If the design uses more than one tool (for example <strong>Draw</strong> and <strong>Cut</strong>), each is done in its own pass. Between passes Kerf tells you which tool to load; change it and press <strong>Continue</strong>.</p>
 <p>When it's finished, click <strong>Done</strong> to unload the mat. If you have more mats, click the next one in the list on the left and repeat from step 2.</p>
 <p><img src="images/cut-finished.png" alt="Cut complete"></p>
 <hr>
 <h2 id="15-saving-opening-and-exporting">15. Saving, opening and exporting</h2>
 <ul><li><strong>Save</strong> (header) saves the project to My Stuff, or back where you opened it from.
-</li><li>MatCraft also <strong>autosaves</strong> every minute to My Stuff (Settings → General).
+</li><li>Kerf also <strong>autosaves</strong> every minute to My Stuff (Settings → General).
 </li><li>The <strong>Projects</strong> drawer has <strong>Save</strong>, <strong>Open</strong>, <strong>Browse…</strong> and <strong>Export design as SVG…</strong> (one SVG with every visible layer, in millimetres).
 </li><li>Projects are saved as <code>.matcraft.json</code> files, pictures and patterns included. Open them from My Stuff or <strong>Open a file…</strong>.
 </li></ul>
@@ -377,7 +379,7 @@ a{color:#0a6b4f}
 </tbody></table>
 <p><strong>Canvas</strong>: the grid (full, partial or none), <strong>Units</strong> (inches or metric), whether to show the <strong>Operation type</strong> in the edit bar, and <strong>Snap to align</strong>.</p>
 <p><strong>Load Type</strong>: the default mat for each model (none for Smart Materials on newer models, 12 × 12 in, 12 × 24 in, or the card mat) and the <strong>Print then cut page size</strong> (Letter, A4, Legal, Tabloid or A3), with its printable area.</p>
-<p><strong>System</strong>: your computer, the number of fonts found, the settings folder, and the third-party parts MatCraft is built with.</p>
+<p><strong>System</strong>: your computer, the number of fonts found, the settings folder, and the third-party parts Kerf is built with.</p>
 <hr>
 <h2 id="17-tutorials">17. Tutorials</h2>
 <h3 id="tutorial-1-your-first-cut-a-vinyl-name-decal">Tutorial 1: Your first cut, a vinyl name decal</h3>
@@ -400,7 +402,7 @@ a{color:#0a6b4f}
 </li><li>Add text, for example "Happy Birthday", and choose a <strong>writing font</strong> (marked with a pencil, such as ZnikoSL). The layer switches to <strong>Draw</strong>. Place it on the left half (the inside).
 </li><li>Select everything (<strong>Ctrl+A</strong>) and click <strong>Attach</strong>, so the cut-out, the fold and the message are all made on one mat exactly where you placed them.
 </li><li><strong>Make it &gt;</strong>. <strong>Load these tools</strong> lists a pen, the scoring wheel and the fine-point blade.
-</li><li>Put the pen in clamp A and click <strong>Go</strong>. MatCraft does each tool in its own pass: between passes it tells you which tool to load. Change it and press <strong>Continue</strong>.
+</li><li>Put the pen in clamp A and click <strong>Go</strong>. Kerf does each tool in its own pass: between passes it tells you which tool to load. Change it and press <strong>Continue</strong>.
 </li><li><strong>Done</strong>, then fold the card along the score line.
 </li></ol>
 <h3 id="tutorial-3-trace-a-logo-from-a-picture">Tutorial 3: Trace a logo from a picture</h3>
@@ -439,7 +441,7 @@ a{color:#0a6b4f}
 <ol><li>With a project open, click <strong>+</strong> next to its tab to start another.
 </li><li>Open a saved project from <strong>My Stuff</strong>: it opens in a new tab, and your other project stays open.
 </li><li>Switch between tabs at any time. Each keeps its own design, undo history and mat layout.
-</li><li>Close a tab with <strong>×</strong>. If it has unsaved changes, MatCraft asks whether to save first.
+</li><li>Close a tab with <strong>×</strong>. If it has unsaved changes, Kerf asks whether to save first.
 </li></ol>
 <hr>
 <h2 id="18-keyboard-and-mouse">18. Keyboard and mouse</h2>
@@ -470,22 +472,22 @@ a{color:#0a6b4f}
 <p><strong>Too many mats.</strong> Each cut colour is its own mat. Use <strong>Colours</strong> (Colour Sync) to move layers to fewer colours, <strong>Attach</strong> layers that should be cut together, or move pieces between mats in Prepare mats.</p>
 <p><strong>Cut lines are in the wrong place on the material.</strong> Pieces are cut where they show on the mat preview. If you dragged pieces by hand, check them, or click <strong>Reset positions</strong>. Leave the <strong>Mat margin</strong> at 0.25 in.</p>
 <p><strong>A traced picture lost thin lines, or kept background.</strong> In the upload window, lower or raise <strong>how much</strong>, use <strong>Click to erase</strong> for leftover background, and lower <strong>smoothing</strong> for fine details.</p>
-<p><strong>The font list shows "Looking for fonts on this computer…".</strong> MatCraft reads its fonts in the background when it starts. It takes about a second (longer the very first time).</p>
+<p><strong>The font list shows "Looking for fonts on this computer…".</strong> Kerf reads its fonts in the background when it starts. It takes about a second (longer the very first time).</p>
 <p><strong>Something went wrong while cutting.</strong> The machine log (Machine panel) shows what was sent and received, and it is saved to <code>machine-log.txt</code> in the settings folder (Settings → System shows where).</p>
 <hr>
 <h2 id="20-for-advanced-users">20. For advanced users</h2>
 <h3 id="compare">Compare</h3>
-<p><strong>Compare</strong> in the left bar shows a table of every Design Space feature next to what MatCraft does, marked <em>Same</em>, <em>Partly</em>, <em>Not yet</em> or <em>Only here</em>, with a second tab on how the machine is driven.</p>
+<p><strong>Compare</strong> in the left bar shows a table of every Design Space feature next to what Kerf does, marked <em>Same</em>, <em>Partly</em>, <em>Not yet</em> or <em>Only here</em>, with a second tab on how the machine is driven.</p>
 <p><img src="images/compare.png" alt="Compare"></p>
 <h3 id="command-line-options">Command-line options</h3>
-<p>MatCraft accepts a few options, mostly for testing:</p>
+<p>Kerf accepts a few options, mostly for testing:</p>
 <table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody>
 <tr><td><code>--size 1400x900</code></td><td>Open at a set window size.</td></tr>
 <tr><td><code>--screenshot file.png</code></td><td>Draw a few frames, save a picture of the window and quit.</td></tr>
-<tr><td><code>--feature selftest</code></td><td>Run the built-in self-test (about 110 checks of the design, mat and file features) and print PASS/FAIL for each. Set <code>MATCRAFT_SELFTEST_DIR</code> to choose where its files go.</td></tr>
+<tr><td><code>--feature selftest</code></td><td>Run the built-in self-test (about 110 checks of the design, mat and file features) and print PASS/FAIL for each. Set <code>KERF_SELFTEST_DIR</code> to choose where its files go.</td></tr>
 <tr><td><code>--demo</code></td><td>Connect to the demo machine on start.</td></tr>
 <tr><td><code>--machine</code>, <code>--make</code>, <code>--compare</code>, <code>--settings N</code>, <code>--drawer NAME</code></td><td>Open that screen.</td></tr>
 </tbody></table>
 <hr>
-<p><em>MatCraft is an independent app. It is not made by, or affiliated with, Cricut, Inc. "Cricut", "Maker" and "Design Space" are trademarks of Cricut, Inc., used here only to say which machine and software MatCraft works with.</em></p>
+<p><em>Kerf is an independent app. It is not made by, or affiliated with, Cricut, Inc. "Cricut", "Maker" and "Design Space" are trademarks of Cricut, Inc., used here only to say which machine and software Kerf works with.</em></p>
 </main></body></html>

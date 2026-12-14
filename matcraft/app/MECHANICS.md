@@ -13,11 +13,11 @@ This app's code was written from these notes, not copied.
 | Your machine's address | 00:06:66:8D:2B:FE (from the request; 00:06:66 is a Roving Networks / Microchip serial Bluetooth module) | request |
 | Bluetooth module | Microchip RN42 | FCC ID **T9J-RN42** on the machine's own label |
 | Model number | CXPL301 | M/N on the machine's label |
-| Bluetooth name | Maker-XXXX, where XXXX is the last two address bytes; the label's machine is **Maker-2BFE** for address ...2B:FE. MatCraft derives and shows this when pairing | the machine's label |
+| Bluetooth name | Maker-XXXX, where XXXX is the last two address bytes; the label's machine is **Maker-2BFE** for address ...2B:FE. Kerf derives and shows this when pairing | the machine's label |
 | RFCOMM channel | 1 | **estimated** (the RN42's default SPP channel; adjustable in the app) |
 | USB | USB serial device, vendor 20D3, product 0015; a COM port on Windows (COM6 here), /dev/ttyACM on Linux | seen on this computer |
-| Live check | `matcraft --live-check` asks the machine on USB three read-only questions; on this computer: get interface state `00 01 73` → `00 06 73 CF 0F 00 03 00`, read error severity `00 01 0B` → `00 02 0B 00` (no error), get persistent value count `00 01 A4` → `00 05 A4 DE 00 00 00`. All plain, all starting with the command's code. Saved in mechanics-live.json and shown as the "Real machine" column of the behaviour check | run on this computer |
-| USB test | MatCraft sent `00 01 73` (get interface state, unencrypted) and the machine replied `00 06 73 CF 0F 00 03 00`: same framing as Bluetooth, no encryption needed for status questions | `matcraft --usb-probe`, run on this computer |
+| Live check | `kerf --live-check` asks the machine on USB three read-only questions; on this computer: get interface state `00 01 73` → `00 06 73 CF 0F 00 03 00`, read error severity `00 01 0B` → `00 02 0B 00` (no error), get persistent value count `00 01 A4` → `00 05 A4 DE 00 00 00`. All plain, all starting with the command's code. Saved in mechanics-live.json and shown as the "Real machine" column of the behaviour check | run on this computer |
+| USB test | Kerf sent `00 01 73` (get interface state, unencrypted) and the machine replied `00 06 73 CF 0F 00 03 00`: same framing as Bluetooth, no encryption needed for status questions | `kerf --usb-probe`, run on this computer |
 
 ## Message framing
 
@@ -97,24 +97,24 @@ and **Go** are waited on with Get Interface State `73` (reply offset 3: bit 2 = 
 Framing: the draw opcodes go in **plain** frames unless a session key is installed, in which case
 the original encrypts the **complete inner frame** (2-byte length + body), with `New AES`,
 `Reset AES`, `Send Zeros`, `45`, `46`, `47` bypassing encryption. Status commands already work in
-plain on this machine, so MatCraft streams a cut in plain by default.
+plain on this machine, so Kerf streams a cut in plain by default.
 
-MatCraft implements this in `machine.rs` (`contours_to_records`, `multidraw_body`,
+Kerf implements this in `machine.rs` (`contours_to_records`, `multidraw_body`,
 `cut_job_payloads`, `draw_ack`, and the `Request::Cut` worker path; "Cut design on machine" in the
-Machine panel). `matcraft --cut-dry-run` prints the framed bytes of a 1-inch test square.
+Machine panel). `kerf --cut-dry-run` prints the framed bytes of a 1-inch test square.
 
 **Verified on hardware 2026-11-20 (USB, Maker-2BFE):** the machine accepts **plain (unencrypted)
 cutting** — `BeginDraw` ACKed `00 21 …` and nine `0x43` batches ACKed `00 43 …`, so no AES session
 is needed. The ACK is `00 <opcode> <..> <..> <space>` and a rejection is `01 <opcode> …`. The ACK's
 **last byte is the machine's remaining buffer space**, falling ~`0x38` (56, one batch) per command;
-when it runs low the machine NACKs the next batch. MatCraft's `Request::Cut` therefore **waits and
+when it runs low the machine NACKs the next batch. Kerf's `Request::Cut` therefore **waits and
 resends the same batch (up to 90 s) on a NACK or silence** until the buffer drains, matching the
 original's retry. Still to tune: mat origin and axis directions and the tool/speed/pressure values
 for a clean cut, and telling a buffer-full NACK from a genuine error.
 
 * **AES session key set-up (left unimplemented on purpose)**: the `C7` request is known (above); the
   reply plus the built-in key slot derive the 32-byte session key, but **the built-in key table is
-  Cricut's and is not copied into MatCraft**. The app accepts a key typed in by the person and
+  Cricut's and is not copied into Kerf**. The app accepts a key typed in by the person and
   otherwise talks unencrypted. This is only needed if the machine refuses plain motion.
 
 ## Serial number and activation
@@ -123,18 +123,18 @@ From a Hackaday write-up (21 Aug 2026, "Spoofed Serial Number Unlocks Cricut Mac
 Zoe Skyforest, about xssfox's repair of an e-waste machine):
 
 * The machine sends its **serial number to the PC software in plain text over USB**, with no
-  checksum or encryption. MatCraft reads the same serial from the USB device descriptor
+  checksum or encryption. Kerf reads the same serial from the USB device descriptor
   (`0580717011` on this computer) and shows it in the Machine panel.
 * **Deactivation is enforced in the host software, not the machine.** The maker's program reads
   the serial, checks it against a disabled list (a machine switched off after, for example, a
   warranty replacement) and refuses to work with it. The firmware itself still talks normally.
-* Because the check is host-side, **MatCraft has no activation gate at all**: it keeps no serial
+* Because the check is host-side, **Kerf has no activation gate at all**: it keeps no serial
   list and talks to whatever machine is on the link, so a machine the maker marked off still
   works here.
 * The encrypted cut packets use **AES-ECB** (identical plaintext blocks give identical
   ciphertext), which matches the ECB framing read from the original.
 * The article unlocks a machine by **spoofing another machine's serial** with a man-in-the-middle
-  board. MatCraft does **not** do this: impersonating a serial would stop the real owner's
+  board. Kerf does **not** do this: impersonating a serial would stop the real owner's
   machine working, so it is deliberately left out.
 
 ## Engraving (from the original's app bundle)
@@ -147,16 +147,16 @@ Zoe Skyforest, about xssfox's repair of an e-waste machine):
   Engraving Tool is an estimate (Maker 5 here).
 - Engrave projects use an 11.5 x 11.5 in design area and keep their layout on the mat.
 - Photo engraving here uses ordered dithering into short lines; the original's photo method
-  wasn't decoded, so this is MatCraft's own.
+  wasn't decoded, so this is Kerf's own.
 
-## Behaviour check (sheet vs MatCraft vs the original)
+## Behaviour check (sheet vs Kerf vs the original)
 
-`matcraft --check-mechanics [report.json] [--original <CricutDevice.exe>]` (also the **Machine
+`kerf --check-mechanics [report.json] [--original <CricutDevice.exe>]` (also the **Machine
 behaviour** tab of the Compare window, and a test in `cargo test`) compares, for every value in
 mechanics.json:
 
 * **the sheet** (this file),
-* **MatCraft, measured**: its real code is run — framing a 1-byte command, encrypting 1/15/16/17/
+* **Kerf, measured**: its real code is run — framing a 1-byte command, encrypting 1/15/16/17/
   31/32-byte messages and decrypting them back (checks padding sizes and the sum byte), feeding a
   512- and a 513-byte reply through the live reply reader, 3000 session requests (every key slot
   2–13 and nothing else), the bytes sent for 180° and 1 radian, and where the mat layout puts two
@@ -177,7 +177,7 @@ runs against a machine (timing, the session-key reply, cut-path streaming).
 The original's NewAES reply parser at `0x4f9180` accepts a big-endian body length
 of 48 bytes and stores the reply (evidence `ev_5cb1d3360d1f22d6531e0f92c86dcf2b5ac6d274000bf68f35456f4e5bf8f017`).
 The session key derivation and cut-path streaming are still open. This observation
-is currently documentation only because MatCraft does not consume that handshake reply.
+is currently documentation only because Kerf does not consume that handshake reply.
 
 * Units on the canvas: inches; 48 screen pixels per inch at 100 % zoom (own choice).
 * Mats: 12 × 12 in or 12 × 24 in; pieces kept **0.25 in** from each other and from the mat edge

@@ -740,8 +740,8 @@ fn open_rfcomm(mac: &str, channel: u8) -> Result<Box<dyn Port>, String> {
         if fd < 0 {
             let e = std::io::Error::last_os_error();
             if e.raw_os_error() == Some(libc::EAFNOSUPPORT) && in_flatpak() {
-                return Err("Bluetooth is blocked because MatCraft was started inside a Flatpak sandbox \
-                     (for example from Craft Anything). Start MatCraft from a normal terminal or the app menu instead, \
+                return Err("Bluetooth is blocked because Kerf was started inside a Flatpak sandbox \
+                     (for example from Craft Anything). Start Kerf from a normal terminal or the app menu instead, \
                      or use the USB cable."
                     .into());
             }
@@ -791,8 +791,8 @@ fn serial_open_error(port: &str, err: &str) -> String {
     let denied = err.to_lowercase().contains("permission denied");
     if denied && cfg!(target_os = "linux") {
         if in_flatpak() {
-            return format!("Couldn't open {port}: MatCraft is running inside a Flatpak sandbox, which can't use \
-                 serial ports. Start MatCraft from a normal terminal or the app menu instead.");
+            return format!("Couldn't open {port}: Kerf is running inside a Flatpak sandbox, which can't use \
+                 serial ports. Start Kerf from a normal terminal or the app menu instead.");
         }
         return format!("Couldn't open {port}: your account isn't allowed to use serial ports. Add it to the \
              'dialout' group once, then log out and back in. On Bazzite: \
@@ -861,7 +861,7 @@ pub fn unwrap_wire_key(body: &[u8], kwrap: &[u8; 32]) -> Result<[u8; 32], String
         return Err(
             "the session key didn't unwrap (the wrapping key is wrong for this machine). Re-derive \
              the Kwrap: Settings → Encryption → “Import from Design Space profile”, or run \
-             `matcraft --derive-kwrap`."
+             `kerf --derive-kwrap`."
                 .into(),
         );
     }
@@ -961,7 +961,7 @@ pub enum Request {
     #[cfg(target_os = "linux")]
     Pair { mac: String },
     /// Open the link. `key` installs a wire key directly (rare). `kwrap` is the device wrapping
-    /// key: when set, MatCraft runs the `C7` New-AES handshake and unwraps the per-session wire key.
+    /// key: when set, Kerf runs the `C7` New-AES handshake and unwraps the per-session wire key.
     Connect { link: Link, key: Option<[u8; 32]>, kwrap: Option<[u8; 32]> },
     Send { cmd: Cmd, theta: f32 },
     /// Stream a cut job: tool setup (pressure/speed), BeginDraw, MultiDrawVector batches, EndDraw,

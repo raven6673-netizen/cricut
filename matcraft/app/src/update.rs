@@ -18,12 +18,12 @@ const RECHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 
 /// The commit this binary was built from, baked in by `build.rs` (empty if git was unavailable).
 pub fn build_sha() -> &'static str {
-    option_env!("MATCRAFT_GIT_SHA").unwrap_or("")
+    option_env!("KERF_GIT_SHA").unwrap_or("")
 }
 
 /// The branch this binary was built from (for display only).
 pub fn build_branch() -> &'static str {
-    option_env!("MATCRAFT_GIT_BRANCH").unwrap_or("")
+    option_env!("KERF_GIT_BRANCH").unwrap_or("")
 }
 
 /// What a successful check found.
@@ -90,7 +90,7 @@ fn fetch() -> Option<UpdateInfo> {
     }
     let api = format!("https://api.github.com/repos/{REPO}/compare/{sha}...{BRANCH}");
     let resp = ureq::get(&api)
-        .set("User-Agent", "MatCraft-UpdateCheck")
+        .set("User-Agent", "Kerf-UpdateCheck")
         .set("Accept", "application/vnd.github+json")
         .timeout(Duration::from_secs(10))
         .call()

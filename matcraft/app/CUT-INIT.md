@@ -1,4 +1,4 @@
-## What MatCraft is missing
+## What Kerf is missing
 
 **Confirmed host-side differences include a pre-setup `EndDraw`, the job’s work-area dimensions, and four gated `A1` writes. None is established as the command that engages the blade.** On the recovered passive drag-knife path, Design Space sends the calibrated setpoint in `30`, finishes tool setup, sends `21`, and streams cutting records. The host sends no separate Z-down or force-commit command between setup and the first ordinary `00` line record. The `30` echo establishes that the machine accepted the field. It does not expose the firmware’s active Z state or the force at the blade. `0x4a55e0`, `0x48e6e0`, `0x472740`, `0x4df770`, `0x4ddc20`.
 
@@ -23,7 +23,7 @@ The Athena constructor sets `+0x98` to `0x0B`. The gate does not test the select
 | 3 | `0082` | 10,000 | `00 07 A1 00 82 00 00 27 10` |
 | 4 | `0084` | 75,000 | `00 07 A1 00 84 00 01 24 F8` |
 
-**Confirmed.** The helper sends four fixed values. It passes neither the pressure count nor the tool state into those values. The binary has a distinct `ZorroCommitPersistentValueCommand` with inner frame `00 04 A3 FF FF FF`, and this setup chain does not invoke it. The `A1` writes are a confirmed omission from MatCraft’s setup on runs where the gate is true. **Unknown** are the four firmware slot meanings, their effect on Z, and whether the target firmware requires them for force. `0x48edc0`, `0x4534f0`, `0x453580`, `0x453590`. [MatCraft setup list](</home/igpx12/Documents/Cricut Anything/app/src/machine.rs:1250>)
+**Confirmed.** The helper sends four fixed values. It passes neither the pressure count nor the tool state into those values. The binary has a distinct `ZorroCommitPersistentValueCommand` with inner frame `00 04 A3 FF FF FF`, and this setup chain does not invoke it. The `A1` writes are a confirmed omission from Kerf’s setup on runs where the gate is true. **Unknown** are the four firmware slot meanings, their effect on Z, and whether the target firmware requires them for force. `0x48edc0`, `0x4534f0`, `0x453580`, `0x453590`. [Kerf setup list](</home/igpx12/Documents/Cricut Anything/app/src/machine.rs:1250>)
 
 ## Homing, tool detection, and Z
 

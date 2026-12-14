@@ -1,7 +1,7 @@
 //! The behaviour check: compares three things for every value on the mechanics sheet
 //! (mechanics.json) —
 //!   1. the sheet itself (what was read out of the original with the decompiler),
-//!   2. what MatCraft actually does, measured by running its own code paths (framing,
+//!   2. what Kerf actually does, measured by running its own code paths (framing,
 //!      encryption, command payloads, reply reader, mat layout), and
 //!   3. the original machine program on this computer, read straight from its file bytes where
 //!      the value sits in one place (command numbers, the blade-turn mask, the degree constant,
@@ -13,13 +13,13 @@ use egui::vec2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 pub enum Verdict {
-    /// MatCraft does what the sheet says (and the original's file agrees, where it was read).
+    /// Kerf does what the sheet says (and the original's file agrees, where it was read).
     Same,
-    /// MatCraft or the original's file disagrees with the sheet.
+    /// Kerf or the original's file disagrees with the sheet.
     Different,
-    /// The sheet's value is an estimate; MatCraft follows it, there's nothing in the original to compare.
+    /// The sheet's value is an estimate; Kerf follows it, there's nothing in the original to compare.
     Estimated,
-    /// Not something MatCraft can do yet (not decoded).
+    /// Not something Kerf can do yet (not decoded).
     NotYet,
 }
 
@@ -40,7 +40,7 @@ pub struct Row {
     pub group: String,
     /// The sheet's value.
     pub sheet: String,
-    /// What MatCraft was measured doing.
+    /// What Kerf was measured doing.
     pub matcraft: String,
     /// What the original's file holds, when it was read.
     pub original: Option<String>,
@@ -159,7 +159,7 @@ pub fn run(original: Option<&std::path::Path>) -> Report {
             }
             Err(e) => (None, format!("Couldn't read {}: {e}", p.display())),
         },
-        None => (None, "The original's machine program wasn't found on this computer, so only the sheet and MatCraft were compared.".into()),
+        None => (None, "The original's machine program wasn't found on this computer, so only the sheet and Kerf were compared.".into()),
     };
 
     let (live, machine_note) = match load_live() {
@@ -167,7 +167,7 @@ pub fn run(original: Option<&std::path::Path>) -> Report {
             let note = format!("Real machine: {} on {}, asked {} read-only questions (saved in {}).", l.machine, l.port, l.answers.len(), path.display());
             (Some(l), note)
         }
-        None => (None, "The real machine hasn't been asked yet (matcraft --live-check, or Ask the machine below).".to_string()),
+        None => (None, "The real machine hasn't been asked yet (kerf --live-check, or Ask the machine below).".to_string()),
     };
 
     let mut rows = Vec::new();
@@ -195,7 +195,7 @@ pub fn run(original: Option<&std::path::Path>) -> Report {
     Report { original_file: original.map(|p| p.display().to_string()), original_note, machine_note, rows }
 }
 
-/// Where the real machine's answers are kept: next to where MatCraft runs, and in its settings folder.
+/// Where the real machine's answers are kept: next to where Kerf runs, and in its settings folder.
 pub fn live_paths() -> Vec<std::path::PathBuf> {
     vec![std::path::PathBuf::from("mechanics-live.json"), crate::app::config_dir().join("mechanics-live.json")]
 }
@@ -261,7 +261,7 @@ fn norm(s: &str) -> String {
     t
 }
 
-/// Measure one value in MatCraft (by running its code) and, where possible, in the original's file.
+/// Measure one value in Kerf (by running its code) and, where possible, in the original's file.
 fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, String) {
     let key = [7u8; 32];
     // commands
@@ -271,13 +271,13 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
         return (
             measured.to_string(),
             orig.and_then(|o| o.code_getter(*va)).map(|c| c.to_string()),
-            format!("first byte MatCraft sends; original's code getter at {va:#x}"),
+            format!("first byte Kerf sends; original's code getter at {va:#x}"),
         );
     }
     match name {
         "header length" => {
             let f = machine::frame_plain(&[0x73]);
-            ((f.len() - 1).to_string(), None, "length of what MatCraft puts before a 1-byte command".into())
+            ((f.len() - 1).to_string(), None, "length of what Kerf puts before a 1-byte command".into())
         }
         "encrypted flag" => {
             let f = machine::frame_encrypted(&[0x0A], &key);
@@ -285,7 +285,7 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
             (
                 if flag == 0x80 { "0x80 in first header byte".into() } else { format!("{:#x}", f[0]) },
                 orig.and_then(|o| o.text(0x48def4)).filter(|b| b.len() > 1 && b[0] == 0x0C).map(|b| format!("{:#x} in first header byte", b[1])),
-                "header MatCraft writes for an encrypted message; original's `or al, 80h` at 0x48def4".into(),
+                "header Kerf writes for an encrypted message; original's `or al, 80h` at 0x48def4".into(),
             )
         }
         "max reply body" => {
@@ -305,14 +305,14 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
                 orig.and_then(|o| o.text(0x50f624))
                     .filter(|b| b.len() >= 6 && b[0] == 0x81 && b[1] == 0xFF)
                     .map(|b| u32::from_le_bytes([b[2], b[3], b[4], b[5]]).to_string()),
-                "fed a 512- and a 513-byte reply to MatCraft's reader; original's `cmp edi, 200h` at 0x50f624".into(),
+                "fed a 512- and a 513-byte reply to Kerf's reader; original's `cmp edi, 200h` at 0x50f624".into(),
             )
         }
         "aes key length" => {
             let f = machine::frame_encrypted(&[0x0A, 1, 2, 3], &key);
             let back = machine::open_encrypted(&f[2..], &key);
             let measured = if back.map(|b| b[0] == 1 && b[1] == 0x0A).unwrap_or(false) { "32".into() } else { "fails".into() };
-            (measured, None, "round trip through MatCraft's AES with a 32-byte key".into())
+            (measured, None, "round trip through Kerf's AES with a 32-byte key".into())
         }
         "encrypted padding" => {
             let mut fine = true;
@@ -330,7 +330,7 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
             (
                 if fine { "len - len%16 + 16, last byte = 8-bit sum".into() } else { "padding differs".into() },
                 None,
-                "sizes MatCraft encrypts for 1, 15, 16, 17, 31 and 32-byte messages, and its sum byte".into(),
+                "sizes Kerf encrypts for 1, 15, 16, 17, 31 and 32-byte messages, and its sum byte".into(),
             )
         }
         "reply byte swap" => {
@@ -340,7 +340,7 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
             (
                 if swapped { "swap first two bytes if first != 0".into() } else { "no swap".into() },
                 None,
-                "decrypted reply as MatCraft hands it on".into(),
+                "decrypted reply as Kerf hands it on".into(),
             )
         }
         "plain frame header" => {
@@ -349,7 +349,7 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
             (
                 if good { "same 2-byte header, top bit clear".into() } else { format!("{:02x} {:02x}", f[0], f[1]) },
                 None,
-                "header MatCraft writes for the 49-byte session request".into(),
+                "header Kerf writes for the 49-byte session request".into(),
             )
         }
         "new aes key slot" => {
@@ -367,19 +367,19 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
             (
                 if !bad && all { "random % 12 + 2".into() } else if bad { "outside 2..13".into() } else { "random % 12 + 2 (not every slot seen)".into() },
                 None,
-                "3000 session requests from MatCraft: every slot 2-13 and nothing else".into(),
+                "3000 session requests from Kerf: every slot 2-13 and nothing else".into(),
             )
         }
         "new aes random bytes" => {
             let p = machine::payload(Cmd::NewAes, 0.0);
-            ((p.len() - 2).to_string(), None, "bytes after the code and slot in MatCraft's request".into())
+            ((p.len() - 2).to_string(), None, "bytes after the code and slot in Kerf's request".into())
         }
         "move 4d axis mask" => {
             let p = machine::payload(Cmd::Move4D, 90.0);
             (
                 p[1].to_string(),
                 orig.and_then(|o| o.text(0x4ff4d1)).filter(|b| b.len() >= 4 && b[0] == 0xC6 && b[1] == 0x45).map(|b| b[3].to_string()),
-                "second byte MatCraft sends; original's `mov byte [ebp-0Dh], 17h` at 0x4ff4d1".into(),
+                "second byte Kerf sends; original's `mov byte [ebp-0Dh], 17h` at 0x4ff4d1".into(),
             )
         }
         "degrees to radians" => {
@@ -394,42 +394,42 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
                     let v = f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
                     format!("{v}")
                 }),
-                "angle MatCraft sends for 180 degrees, divided by 180; original's constant at 0x95ebc0".into(),
+                "angle Kerf sends for 180 degrees, divided by 180; original's constant at 0x95ebc0".into(),
             )
         }
         "move 4d float order" => {
             // 1 radian = 57.29578 degrees must come out as 3F 80 00 00
             let p = machine::payload(Cmd::Move4D, 57.295_78);
             let be = p[14] == 0x3F && p[15] == 0x80;
-            (if be { "big-endian float32".into() } else { "little-endian".into() }, None, "bytes MatCraft sends for 1 radian".into())
+            (if be { "big-endian float32".into() } else { "little-endian".into() }, None, "bytes Kerf sends for 1 radian".into())
         }
-        "rfcomm channel" => ("1".into(), None, "MatCraft's default channel".into()),
-        "machine bluetooth address" => (machine::DEFAULT_MAC.into(), None, "MatCraft's default address".into()),
+        "rfcomm channel" => ("1".into(), None, "Kerf's default channel".into()),
+        "machine bluetooth address" => (machine::DEFAULT_MAC.into(), None, "Kerf's default address".into()),
         "link type" => (
             "bluetooth rfcomm serial".into(),
             None,
-            "MatCraft opens an RFCOMM socket on Linux (or a serial port)".into(),
+            "Kerf opens an RFCOMM socket on Linux (or a serial port)".into(),
         ),
         "gap between pieces" => {
             let (spots, _) = row_layout(&[vec2(2.0, 2.0), vec2(2.0, 2.0)], MAT_SIZES[0], LAYOUT_GAP);
             let edge = spots[0].x;
             let between = spots[1].x - (spots[0].x + 2.0);
             let measured = if (edge - between).abs() < 1e-6 { format!("{between}") } else { format!("edge {edge}, between {between}") };
-            (measured, None, "where MatCraft places two 2-inch pieces on a mat".into())
+            (measured, None, "where Kerf places two 2-inch pieces on a mat".into())
         }
         "mat sizes" => (
             MAT_SIZES.iter().map(|s| format!("{}x{} in", s.x, s.y)).collect::<Vec<_>>().join(", "),
             None,
-            "mats MatCraft offers".into(),
+            "mats Kerf offers".into(),
         ),
-        "canvas scale" => (format!("{CANVAS_PPI}"), None, "MatCraft's canvas at 100 %".into()),
-        "material pressures and passes" => ("table in app".into(), None, "MatCraft's material list".into()),
-        "aes session key handshake" => ("not decoded; key typed in by the person".into(), None, "MatCraft sends the request only".into()),
-        "cut path streaming" => ("not decoded; mats saved as SVG path data".into(), None, "MatCraft saves mats as SVG".into()),
+        "canvas scale" => (format!("{CANVAS_PPI}"), None, "Kerf's canvas at 100 %".into()),
+        "material pressures and passes" => ("table in app".into(), None, "Kerf's material list".into()),
+        "aes session key handshake" => ("not decoded; key typed in by the person".into(), None, "Kerf sends the request only".into()),
+        "cut path streaming" => ("not decoded; mats saved as SVG path data".into(), None, "Kerf saves mats as SVG".into()),
         "engrave fill patterns" => (
             crate::geometry::FillPattern::ALL.iter().map(|p| p.label().to_lowercase()).collect::<Vec<_>>().join(", "),
             None,
-            "fill patterns MatCraft offers for engraving".into(),
+            "fill patterns Kerf offers for engraving".into(),
         ),
         "engrave default pattern" => (
             crate::app::EngraveOpts::default().pattern.label().to_lowercase(),
@@ -460,7 +460,7 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
             let op = crate::geometry::Operation::Engrave;
             let tip = tool_for_op(op, Tool::FineBlade, false).label();
             let tool = tool_for_op(op, Tool::FineBlade, true).label();
-            (format!("{tip}, {tool}"), None, "tool MatCraft asks for when engraving, without and with the Engraving Tool".into())
+            (format!("{tip}, {tool}"), None, "tool Kerf asks for when engraving, without and with the Engraving Tool".into())
         }
         "engraving tool machines" => (
             crate::app::projects::MachineModel::ALL
@@ -470,21 +470,21 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
                 .collect::<Vec<_>>()
                 .join(", "),
             None,
-            "machines MatCraft gives the Engraving Tool".into(),
+            "machines Kerf gives the Engraving Tool".into(),
         ),
         "serial number over usb" => (
             "sent in plain text, no encryption".into(),
             None,
-            "from the Hackaday article; MatCraft reads the serial from the USB descriptor in the clear (never re-sent or hidden)".into(),
+            "from the Hackaday article; Kerf reads the serial from the USB descriptor in the clear (never re-sent or hidden)".into(),
         ),
         "activation check location" => (
             "host software, not firmware".into(),
             None,
-            "from the Hackaday article; describes the original. MatCraft has no activation check".into(),
+            "from the Hackaday article; describes the original. Kerf has no activation check".into(),
         ),
         "matcraft activation check" => {
-            // MatCraft's connect path sends only the link request; there is no serial list to check against.
-            ("none".into(), None, "MatCraft keeps no disabled-serial list and never gates on activation".into())
+            // Kerf's connect path sends only the link request; there is no serial list to check against.
+            ("none".into(), None, "Kerf keeps no disabled-serial list and never gates on activation".into())
         }
         "encrypted packets cipher" => {
             // confirm ECB: two identical plaintext blocks encrypt to the same ciphertext block.
@@ -492,21 +492,21 @@ fn measure(name: &str, orig: Option<&Original>) -> (String, Option<String>, Stri
             let framed = machine::frame_encrypted(&[0u8; 16], &key);
             // body after the 2-byte header; first 32 bytes are two padded blocks of the same zero data
             let ecb = framed.len() >= 34 && framed[2..18] == framed[18..34];
-            ((if ecb { "AES-ECB" } else { "AES (block mode not ECB)" }).into(), None, "two identical blocks encrypt the same way in MatCraft's framing (the ECB property)".into())
+            ((if ecb { "AES-ECB" } else { "AES (block mode not ECB)" }).into(), None, "two identical blocks encrypt the same way in Kerf's framing (the ECB property)".into())
         }
-        "bluetooth module" => ("Microchip RN42".into(), None, "from the machine's label (FCC ID T9J-RN42); MatCraft opens an RFCOMM SPP channel, which is what the RN42 offers".into()),
+        "bluetooth module" => ("Microchip RN42".into(), None, "from the machine's label (FCC ID T9J-RN42); Kerf opens an RFCOMM SPP channel, which is what the RN42 offers".into()),
         "model number" => ("CXPL301".into(), None, "from the machine's label".into()),
         "bluetooth name format" => {
             let example = machine::bluetooth_name(machine::DEFAULT_MAC).unwrap_or_default();
-            ("Maker-XXXX (last two address bytes)".into(), None, format!("MatCraft derives the name from the address: {} shows as {example}", machine::DEFAULT_MAC))
+            ("Maker-XXXX (last two address bytes)".into(), None, format!("Kerf derives the name from the address: {} shows as {example}", machine::DEFAULT_MAC))
         }
-        "usb vendor id" => (format!("{:04X}", machine::USB_VENDOR), None, "vendor id MatCraft looks for on USB serial ports".into()),
+        "usb vendor id" => (format!("{:04X}", machine::USB_VENDOR), None, "vendor id Kerf looks for on USB serial ports".into()),
         "usb status reply" => {
-            // the recorded reply, framed as the machine sent it, through MatCraft's reply reader
+            // the recorded reply, framed as the machine sent it, through Kerf's reply reader
             let recorded = [0x00, 0x06, 0x73, 0xCF, 0x0F, 0x00, 0x03, 0x00];
             match machine::read_reply_from_bytes(&recorded, None) {
-                Ok(Some(b)) => (machine::hex(&b), None, "MatCraft's reader on the machine's recorded USB reply".into()),
-                other => (format!("{other:?}"), None, "MatCraft's reader on the machine's recorded USB reply".into()),
+                Ok(Some(b)) => (machine::hex(&b), None, "Kerf's reader on the machine's recorded USB reply".into()),
+                other => (format!("{other:?}"), None, "Kerf's reader on the machine's recorded USB reply".into()),
             }
         }
         _ => ("(not measured)".into(), None, "no measurement for this value yet".into()),
@@ -528,7 +528,7 @@ pub fn show(ui: &mut egui::Ui, r: &Report) -> bool {
     let mut again = false;
     ui.label(
         RichText::new(
-            "Each value on the mechanics sheet, next to what MatCraft was measured doing (its own code was run) \
+            "Each value on the mechanics sheet, next to what Kerf was measured doing (its own code was run) \
              and what the original's machine program holds (read from its file, never run).",
         )
         .color(crate::app::MUTED()),
@@ -574,7 +574,7 @@ pub fn show(ui: &mut egui::Ui, r: &Report) -> bool {
         [
             RichText::new("Value").strong(),
             RichText::new("Sheet").strong(),
-            RichText::new("MatCraft (measured)").strong(),
+            RichText::new("Kerf (measured)").strong(),
             RichText::new("Original (file)").strong(),
             RichText::new("Real machine (USB)").strong(),
             RichText::new("").strong(),
@@ -608,7 +608,7 @@ pub fn show(ui: &mut egui::Ui, r: &Report) -> bool {
             stripe = !stripe;
         }
         ui.add_space(6.0);
-        ui.label(RichText::new("How each value was measured is saved with the report (matcraft --check-mechanics report.json).").size(11.5).color(crate::app::MUTED()));
+        ui.label(RichText::new("How each value was measured is saved with the report (kerf --check-mechanics report.json).").size(11.5).color(crate::app::MUTED()));
     });
     again
 }

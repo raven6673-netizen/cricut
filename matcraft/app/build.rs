@@ -17,8 +17,8 @@ fn main() {
     };
     let sha = git(&["rev-parse", "HEAD"]);
     let branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]);
-    println!("cargo:rustc-env=MATCRAFT_GIT_SHA={sha}");
-    println!("cargo:rustc-env=MATCRAFT_GIT_BRANCH={branch}");
+    println!("cargo:rustc-env=KERF_GIT_SHA={sha}");
+    println!("cargo:rustc-env=KERF_GIT_BRANCH={branch}");
     println!("cargo:rerun-if-changed=build.rs");
     // Rebuild when the checked-out commit changes so the baked SHA stays current. The repo root's
     // .git sits two levels above this crate (cricut/.git, crate is cricut/matcraft/app).

@@ -1,5 +1,5 @@
 //! Derive the device wrapping key `Kwrap_newaes` from the local Cricut Design Space profile,
-//! so MatCraft can run the C7 New-AES handshake without the user pasting a key (no Frida).
+//! so Kerf can run the C7 New-AES handshake without the user pasting a key (no Frida).
 //!
 //! The Maker delivers each per-session AES-256 wire key AES-wrapped in the C7 reply; the host
 //! unwraps it with `Kwrap_newaes` (see machine::unwrap_wire_key). That wrapping key is not

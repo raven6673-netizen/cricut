@@ -1,4 +1,4 @@
-# The original design app compared with MatCraft
+# The original design app compared with Kerf
 
 Based on the original's files: the pages in its packed web app (sign-in, home, design canvas,
 tabs, about, performance monitor, monogram maker), its helper programs (machine, device I/O,
@@ -6,11 +6,11 @@ canvas, image tracing, path operations, computer fonts, printer, offline data) a
 machine program (see MECHANICS.md). The original wasn't run, so its look isn't compared
 picture-for-picture. The same table is in the app under **Compare** in the left tool bar.
 
-Totals: 42 the same, 13 partly, 2 not yet, 5 only in MatCraft (62 features).
+Totals: 42 the same, 13 partly, 2 not yet, 5 only in Kerf (62 features).
 
 ## Adding and editing designs
 
-| Feature | Original app | MatCraft | |
+| Feature | Original app | Kerf | |
 |---|---|---|---|
 | Basic shapes | Square, circle, triangle, pentagon, hexagon, octagon, star, heart, score line | The same nine, plus diamond, rectangle, rounded square, oval, plus, half circle, shield | Only here |
 | Image and project library | Large online library | None (offline) | Not yet |
@@ -38,7 +38,7 @@ Totals: 42 the same, 13 partly, 2 not yet, 5 only in MatCraft (62 features).
 
 ## Home, projects and settings
 
-| Feature | Original app | MatCraft | |
+| Feature | Original app | Kerf | |
 |---|---|---|---|
 | Home page | Project-type shortcuts, search, recent projects, online ideas | Same shortcuts, search and recent projects; no online ideas | Partly |
 | Choose what to make | Project type, template, size, what you'll need | Same, plus custom size; design area shown on the canvas | Same |
@@ -51,7 +51,7 @@ Totals: 42 the same, 13 partly, 2 not yet, 5 only in MatCraft (62 features).
 Read from the original's own engraving fill plugin and engrave project settings (the help
 article itself was behind a bot check and couldn't be read).
 
-| Feature | Original app | MatCraft | |
+| Feature | Original app | Kerf | |
 |---|---|---|---|
 | Engrave outline | Along the edge | Along the edge | Same |
 | Engrave fill | 7 line patterns; spacing, edge margin, fill rule | Same 7, same starting values (0.01 in, non-zero), live on the canvas | Same |
@@ -60,7 +60,7 @@ article itself was behind a bot check and couldn't be read).
 
 ## Text
 
-| Feature | Original app | MatCraft | |
+| Feature | Original app | Kerf | |
 |---|---|---|---|
 | Add and edit text | Type on the canvas | Type on the canvas (double-click text); letters update live | Same |
 | Select part of the text with the mouse | Yes | Drag, Shift+arrows, double-click a word, Ctrl+A; type, copy or cut over it | Same |
@@ -73,7 +73,7 @@ article itself was behind a bot check and couldn't be read).
 
 ## Images
 
-| Feature | Original app | MatCraft | |
+| Feature | Original app | Kerf | |
 |---|---|---|---|
 | Choose files / drag and drop | Yes | System file picker (several at once) and drag and drop | Same |
 | Convert pictures to SVG | No separate tool | SVG converter, Save as SVG, export design as SVG | Only here |
@@ -85,7 +85,7 @@ article itself was behind a bot check and couldn't be read).
 
 ## Making and the machine
 
-| Feature | Original app | MatCraft | |
+| Feature | Original app | Kerf | |
 |---|---|---|---|
 | Mats by colour | Yes | Yes; attached layers stay together | Same |
 | Mat sizes, mirror | Yes | No mat, 12x12, 12x24, card mat; page sizes; mirror | Same |

@@ -1,6 +1,6 @@
 //! `--feature selftest`: runs the "partly" features from COMPARISON.md that work offline through the
 //! app's own code paths and prints one PASS/FAIL line each (also written to `selftest.txt` in the
-//! folder named by MATCRAFT_SELFTEST_DIR, or the temp folder). Nothing is saved to My Stuff.
+//! folder named by KERF_SELFTEST_DIR, or the temp folder). Nothing is saved to My Stuff.
 
 use super::*;
 
@@ -36,7 +36,7 @@ fn test_picture(dir: &std::path::Path) -> std::path::PathBuf {
 
 impl App {
     pub fn run_selftest(&mut self) {
-        let dir = std::env::var("MATCRAFT_SELFTEST_DIR").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+        let dir = std::env::var("KERF_SELFTEST_DIR").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
         let _ = std::fs::create_dir_all(&dir);
         let mut r = Report { lines: Vec::new() };
         // the font list is read in the background
@@ -198,13 +198,13 @@ impl App {
 
         // ---- Save / open projects (pictures included)
         let before_items = self.items.clone();
-        let path = dir.join("selftest.matcraft.json");
+        let path = dir.join("selftest.kerf.json");
         self.project_path = path.display().to_string();
         self.project_name = "Self test".into();
         self.save_project();
         let saved = path.exists();
         r.check("Save / open", "project saves to a file", saved);
-        let copy = dir.join("selftest-copy.matcraft.json");
+        let copy = dir.join("selftest-copy.kerf.json");
         let _ = std::fs::copy(&path, &copy);
         let tabs_before = self.tabs.len();
         let opened = self.open_project_file(&copy);
@@ -412,10 +412,10 @@ impl App {
             self.ensure_patterns(false);
             r.check("Pattern fills", "your own picture repeats as the pattern", self.items[0].image_png.is_some());
             // save and open keep the pattern
-            let path = dir.join("selftest-pattern.matcraft.json");
+            let path = dir.join("selftest-pattern.kerf.json");
             self.project_path = path.display().to_string();
             self.save_project();
-            let copy = dir.join("selftest-pattern-copy.matcraft.json");
+            let copy = dir.join("selftest-pattern-copy.kerf.json");
             let _ = std::fs::copy(&path, &copy);
             let kept = self.items[0].pattern.clone();
             let ok = self.open_project_file(&copy).is_ok();

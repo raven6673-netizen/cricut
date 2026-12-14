@@ -1,11 +1,11 @@
 [package]
-name = "matcraft"
+name = "kerf"
 version = "0.1.0"
 edition = "2021"
 description = "Design-and-cut studio for a Bluetooth cutting machine, built for Linux (Bazzite) and Windows"
 
 [[bin]]
-name = "matcraft"
+name = "kerf"
 path = "src/main.rs"
 
 [dependencies]

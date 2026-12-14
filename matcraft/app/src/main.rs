@@ -1,4 +1,4 @@
-//! MatCraft: design shapes and text on a cutting mat and drive a Bluetooth cutting machine.
+//! Kerf: design shapes and text on a cutting mat and drive a Bluetooth cutting machine.
 //! Built for Linux (Bazzite); also runs on Windows.
 
 mod app;
@@ -67,7 +67,7 @@ impl eframe::App for Shot {
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
-    // `--check-mechanics [report.json] [--original <CricutDevice.exe>]`: compare MatCraft's machine
+    // `--check-mechanics [report.json] [--original <CricutDevice.exe>]`: compare Kerf's machine
     // behaviour with the mechanics sheet and the original's file, print it, and exit (no window).
     if let Some(i) = args.iter().position(|a| a == "--live-check") {
         let port = args.get(i + 1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_default();
@@ -192,10 +192,13 @@ fn main() -> eframe::Result<()> {
         .unwrap_or([1440.0, 900.0]);
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("MatCraft")
+        .with_title("Kerf")
         .with_inner_size(size)
         .with_min_inner_size([980.0, 620.0])
         .with_drag_and_drop(true);
+    if let Some(icon) = app::window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     if shot.is_some() {
         viewport = viewport.with_active(false);
         #[cfg(windows)]
@@ -206,7 +209,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions { viewport, ..Default::default() };
 
     eframe::run_native(
-        "MatCraft",
+        "Kerf",
         options,
         Box::new(move |cc| {
             let mut inner = app::App::new(cc);

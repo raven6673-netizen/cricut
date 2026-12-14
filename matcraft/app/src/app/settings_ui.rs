@@ -53,7 +53,7 @@ impl App {
                         row(ui, "Projects folder", &mut |ui| {
                             ui.label(RichText::new(documents_dir().display().to_string()).size(12.5).color(MUTED()));
                         });
-                        row(ui, "About MatCraft", &mut |ui| {
+                        row(ui, "About Kerf", &mut |ui| {
                             ui.label(format!("Version {}  ·  {}-{}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
                         });
                     }
@@ -88,14 +88,14 @@ impl App {
                                 ui.label(RichText::new("Autoconnect").color(INK()));
                                 ui.checkbox(&mut self.prefs.autoconnect, "");
                             });
-                            ui.label(RichText::new("Connect to this machine when MatCraft starts.").size(12.0).color(MUTED()));
+                            ui.label(RichText::new("Connect to this machine when Kerf starts.").size(12.0).color(MUTED()));
 
                             let ui = &mut cols[1];
                             let section = |ui: &mut Ui, title: &str, text: &str| {
                                 ui.label(RichText::new(title).strong().color(INK()));
                                 ui.label(RichText::new(text).size(12.5).color(MUTED()));
                             };
-                            section(ui, "Update firmware", "Firmware comes from the original's online service, which MatCraft doesn't use.");
+                            section(ui, "Update firmware", "Firmware comes from the original's online service, which Kerf doesn't use.");
                             ui.add_enabled(false, egui::Button::new("Update"));
                             ui.separator();
                             section(ui, "Machine calibration", "Calibration needs commands that aren't decoded yet.");
