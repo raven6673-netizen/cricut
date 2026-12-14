@@ -2578,6 +2578,19 @@ struct TypingOutcome {
 }
 
 /// The highlighted range (start, end) when there is one.
+/// The cursor position (character index) closest to a point, from each position's (top, bottom).
+fn nearest_caret(carets: &[(Pos2, Pos2)], p: Pos2) -> Option<usize> {
+    carets
+        .iter()
+        .enumerate()
+        .min_by(|(_, x), (_, y)| {
+            let dx = (p - pos2(x.0.x, (x.0.y + x.1.y) / 2.0)).length() + (p.y - (x.0.y + x.1.y) / 2.0).abs() * 2.0;
+            let dy = (p - pos2(y.0.x, (y.0.y + y.1.y) / 2.0)).length() + (p.y - (y.0.y + y.1.y) / 2.0).abs() * 2.0;
+            dx.partial_cmp(&dy).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(i, _)| i)
+}
+
 fn sel_range(caret: usize, anchor: Option<usize>) -> Option<(usize, usize)> {
     anchor.filter(|&a| a != caret).map(|a| (a.min(caret), a.max(caret)))
 }
@@ -5560,17 +5573,6 @@ impl App {
             }
         }
         // the cursor position nearest a point on the screen
-        let nearest_caret = |carets: &[(Pos2, Pos2)], p: Pos2| -> Option<usize> {
-            carets
-                .iter()
-                .enumerate()
-                .min_by(|(_, x), (_, y)| {
-                    let dx = (p - pos2(x.0.x, (x.0.y + x.1.y) / 2.0)).length() + (p.y - (x.0.y + x.1.y) / 2.0).abs() * 2.0;
-                    let dy = (p - pos2(y.0.x, (y.0.y + y.1.y) / 2.0)).length() + (p.y - (y.0.y + y.1.y) / 2.0).abs() * 2.0;
-                    dx.partial_cmp(&dy).unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|(i, _)| i)
-        };
 
         // snap guides while moving
         if self.drag == Drag::Move {
