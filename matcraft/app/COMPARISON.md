@@ -6,7 +6,7 @@ canvas, image tracing, path operations, computer fonts, printer, offline data) a
 machine program (see MECHANICS.md). The original wasn't run, so its look isn't compared
 picture-for-picture. The same table is in the app under **Compare** in the left tool bar.
 
-Totals: 41 the same, 14 partly, 2 not yet, 5 only in MatCraft (62 features).
+Totals: 42 the same, 13 partly, 2 not yet, 5 only in MatCraft (62 features).
 
 ## Adding and editing designs
 
@@ -89,7 +89,7 @@ article itself was behind a bot check and couldn't be read).
 |---|---|---|---|
 | Mats by colour | Yes | Yes; attached layers stay together | Same |
 | Mat sizes, mirror | Yes | No mat, 12x12, 12x24, card mat; page sizes; mirror | Same |
-| Move pieces on a mat by hand | Yes | Drag on the mat preview, cuts where placed; reset; not between mats | Partly |
+| Move pieces on a mat by hand | Yes | Drag on the mat preview, cuts where placed; move to another mat or a new one (click or right-click a piece); reset | Same |
 | Materials | Hundreds, downloaded, plus custom | 17 (4 for engraving) plus your own, estimated | Partly |
 | Print then cut | Prints with sensor marks, cuts | Print mat saved as SVG; marks shown, not printed; cutting not yet | Partly |
 | Save mats as files | No | SVG per mat | Only here |

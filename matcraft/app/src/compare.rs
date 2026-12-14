@@ -96,7 +96,7 @@ pub const ROWS: &[Row] = &[
     // --- making
     Row { area: "Making", feature: "Mats by colour", original: "One mat per colour, pieces packed automatically", here: "One mat per colour, pieces placed in rows", status: Status::Same },
     Row { area: "Making", feature: "Mat sizes and mirror", original: "12x12, 12x24 and more; mirror for iron-on", here: "No mat, 12x12, 12x24 and card mat; page sizes for print then cut; mirror", status: Status::Same },
-    Row { area: "Making", feature: "Moving pieces on a mat by hand", original: "Drag pieces, move between mats", here: "Drag pieces on the mat preview (they cut where you put them), reset; not between mats", status: Status::Partial },
+    Row { area: "Making", feature: "Moving pieces on a mat by hand", original: "Drag pieces, move between mats", here: "Drag pieces on the mat preview (they cut where you put them), move a piece to another mat or a new one, reset", status: Status::Same },
     Row { area: "Making", feature: "Material settings", original: "Hundreds of materials downloaded from its service, custom materials", here: "17 common materials (4 for engraving) plus your own custom materials; estimated pressures", status: Status::Partial },
     Row { area: "Making", feature: "Print Then Cut", original: "Sends the page to your printer with sensor marks, then cuts around", here: "Own print mat saved as SVG to print yourself; sensor marks shown but not printed; cutting not yet", status: Status::Partial },
     Row { area: "Making", feature: "Save mats as files", original: "Not offered", here: "Saves each mat as an SVG in millimetres", status: Status::Extra },
