@@ -4279,6 +4279,9 @@ impl App {
                             }
                         }
                         ui.add_space(8.0);
+                        if header_button(ui, "Help").on_hover_text("Open the MatCraft user guide").clicked() {
+                            self.status = open_user_guide();
+                        }
                         if header_button(ui, "Settings").clicked() {
                             self.show_settings = !self.show_settings;
                         }
@@ -7895,5 +7898,26 @@ mod tests {
         let w: Vec<char> = "one two  three".chars().collect();
         assert_eq!(word_at(&w, 5), (4, 7));
         assert_eq!(word_at(&w, 8), (8, 8));
+    }
+}
+
+/// Opens the user guide in the default web browser. The installed copy sits in `help` next to
+/// the exe; a development build uses `docs` in the source tree. Returns a status line.
+fn open_user_guide() -> String {
+    let installed = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("help")));
+    let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let Some(page) = [installed, Some(dev)].into_iter().flatten()
+        .map(|d| d.join("user-guide.html")).find(|f| f.is_file()) else {
+        return "The user guide isn't installed (help\\user-guide.html not found).".into();
+    };
+    #[cfg(windows)]
+    let r = std::process::Command::new("explorer").arg(&page).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&page).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(&page).spawn();
+    match r {
+        Ok(_) => "Opened the user guide in your web browser.".into(),
+        Err(e) => format!("Couldn't open the user guide: {e}"),
     }
 }

@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>MatCraft User Guide</title><style>
+body{font:16px/1.55 'Segoe UI',system-ui,sans-serif;color:#222;background:#fafafa;margin:0}
+main{max-width:920px;margin:0 auto;padding:24px 32px 80px;background:#fff;box-shadow:0 0 12px #0001}
+h1{color:#0a6b4f}h2{border-bottom:2px solid #0a6b4f33;padding-bottom:4px;margin-top:2.2em}
+img{max-width:100%;border:1px solid #ddd;border-radius:6px;margin:8px 0}
+table{border-collapse:collapse;margin:12px 0}td,th{border:1px solid #ccc;padding:5px 10px;text-align:left;vertical-align:top}
+th{background:#eef5f2}code{background:#f0f0f0;padding:1px 4px;border-radius:3px}
+pre{background:#f4f4f4;padding:10px;overflow:auto}pre code{background:none}
+blockquote{border-left:4px solid #0a6b4f;margin:12px 0;padding:4px 14px;background:#f2f8f6}
+a{color:#0a6b4f}
+</style></head>
+<body><main>
+<h1 id="matcraft-user-guide">MatCraft User Guide</h1>
+<p>MatCraft is a desktop app for designing projects and cutting, drawing, scoring and engraving them on a Cricut Maker. It runs on your own computer, needs no account and works without an internet connection. Your designs are saved as files on your computer.</p>
+<p>This guide covers every part of the app, with step-by-step tutorials. If you are new, read <strong><a href="#1-getting-started">Getting started</a></strong> and <strong><a href="#2-a-tour-of-the-window">A tour of the window</a></strong>, then do <strong><a href="#tutorial-1-your-first-cut-a-vinyl-name-decal">Tutorial 1</a></strong>.</p>
+<p>This guide is installed with the app: click <strong>Help</strong> at the top right of the MatCraft window to open it in your web browser.</p>
+<p><img src="images/canvas.png" alt="The MatCraft design screen"></p>
+<hr>
+<h2 id="contents">Contents</h2>
+<ol><li><a href="#1-getting-started">Getting started</a>
+</li><li><a href="#2-a-tour-of-the-window">A tour of the window</a>
+</li><li><a href="#3-home-projects-and-tabs">Home, projects and tabs</a>
+</li><li><a href="#4-adding-to-your-design">Adding to your design</a>
+</li><li><a href="#5-text-and-fonts">Text and fonts</a>
+</li><li><a href="#6-uploading-pictures-and-files">Uploading pictures and files</a>
+</li><li><a href="#7-drawing-your-own-shapes-pen-and-nodes">Drawing your own shapes: Pen and Nodes</a>
+</li><li><a href="#8-editing-your-design">Editing your design</a>
+</li><li><a href="#9-layers-and-operations">Layers and operations</a>
+</li><li><a href="#10-print-then-cut-and-pattern-fills">Print then cut and pattern fills</a>
+</li><li><a href="#11-engraving">Engraving</a>
+</li><li><a href="#12-prepare-mats">Prepare mats</a>
+</li><li><a href="#13-connecting-your-machine">Connecting your machine</a>
+</li><li><a href="#14-cutting">Cutting</a>
+</li><li><a href="#15-saving-opening-and-exporting">Saving, opening and exporting</a>
+</li><li><a href="#16-settings">Settings</a>
+</li><li><a href="#17-tutorials">Tutorials</a>
+</li><li><a href="#18-keyboard-and-mouse">Keyboard and mouse</a>
+</li><li><a href="#19-troubleshooting">Troubleshooting</a>
+</li><li><a href="#20-for-advanced-users">For advanced users</a>
+</li></ol>
+<hr>
+<h2 id="1-getting-started">1. Getting started</h2>
+<h3 id="what-you-need">What you need</h3>
+<ul><li>A Cricut Maker (the original Maker, Maker 3 or Maker 5), with its power cable and its USB cable.
+</li><li>A Windows PC, or a Linux PC (MatCraft is tested on Bazzite).
+</li><li>Design Space installed and signed in <strong>once</strong> on the same computer. MatCraft never uses Design Space to cut, but the Maker only accepts encrypted commands, and MatCraft reads the key it needs from the Design Space profile on your computer. You do this once (see <a href="#13-connecting-your-machine">Connecting your machine</a>).
+</li></ul>
+<h3 id="installing-on-windows">Installing on Windows</h3>
+<ol><li>Get the MatCraft source folder and open PowerShell in <code>matcraft\app</code>.
+</li><li>Download the font library (about 2,100 font families, 2.3 GB; you only need to do this once):
+<pre class="powershell"><code>powershell -ExecutionPolicy Bypass -File .\fetch-fonts.ps1</code></pre>
+</li><li>Close MatCraft if it is running, then build and install it:
+<pre class="powershell"><code>powershell -ExecutionPolicy Bypass -File .\install-windows.ps1</code></pre>
+</li></ol>
+<p>MatCraft is installed to <code>%LOCALAPPDATA%\Programs\MatCraft</code>, with its fonts in a <code>fonts</code> folder beside it. Run the same install command again to update.</p>
+<h3 id="where-matcraft-keeps-things">Where MatCraft keeps things</h3>
+<table><thead><tr><th>What</th><th>Where</th></tr></thead><tbody>
+<tr><td>Your projects ("My Stuff")</td><td><code>Documents\MatCraft</code></td></tr>
+<tr><td>Settings, your machine and the machine log</td><td><code>%APPDATA%\matcraft</code> (Windows) or <code>~/.config/matcraft</code> (Linux)</td></tr>
+<tr><td>The program and its fonts</td><td><code>%LOCALAPPDATA%\Programs\MatCraft</code></td></tr>
+</tbody></table>
+<p>You can see both folders in <strong>Settings → General</strong> and <strong>Settings → System</strong>.</p>
+<hr>
+<h2 id="2-a-tour-of-the-window">2. A tour of the window</h2>
+<p><img src="images/shapes.png" alt="The parts of the design screen"></p>
+<p>From top to bottom:</p>
+<ul><li><strong>Header.</strong> The MatCraft name (click the project name under it to rename the project), <strong>Home</strong>, the three steps <strong>Design → Prepare mats → Cut</strong>, a light/dark switch, the machine status (click it to open the Machine panel), <strong>Settings</strong>, <strong>Save</strong>, and <strong>Make it &gt;</strong>, which takes your design to Prepare mats.
+</li><li><strong>Tabs.</strong> Each open project has a tab. <strong>+</strong> opens a new one. See <a href="#tabs">Tabs</a>.
+</li><li><strong>Edit bar.</strong> Undo and redo, the <strong>Edit</strong>, <strong>Align</strong>, <strong>Arrange</strong> and <strong>Flip</strong> menus, <strong>Offset</strong>, <strong>Warp</strong>, the selected layer's operation (Cut, Draw…) and colour, and its <strong>Size</strong>, <strong>Rotate</strong> and <strong>Position</strong>.
+</li><li><strong>Tool bars</strong> appear under the edit bar when they apply: the <strong>Text</strong> bar for text, the <strong>Engrave</strong> bar for engrave layers, the <strong>Print</strong> bar for print then cut layers.
+</li><li><strong>Left bar.</strong> <strong>New</strong>, <strong>Shapes</strong>, <strong>Text</strong>, <strong>Upload</strong>, <strong>Projects</strong>, <strong>Pen</strong>, <strong>Nodes</strong>, <strong>Machine</strong> and <strong>Compare</strong>. The first five open a drawer beside the canvas.
+</li><li><strong>Canvas.</strong> Your design on a grid with rulers. The light rectangle is the cutting area of your mat (12 × 12 in by default). Zoom with <strong>–</strong>, <strong>+</strong> and <strong>Fit</strong> at the bottom left.
+</li><li><strong>Layers panel.</strong> The <strong>Operation</strong> chooser, the list of layers, and the layer tools at the bottom (<strong>Slice</strong>, <strong>Combine</strong>, <strong>Attach</strong>, <strong>Flatten</strong>, <strong>Duplicate</strong>, <strong>Delete</strong>, <strong>Contour</strong>).
+</li></ul>
+<h3 id="selecting-and-moving">Selecting and moving</h3>
+<ul><li>Click a layer on the canvas (or in the Layers list) to select it. Shift-click adds to the selection. Drag on empty canvas to draw a box and select everything inside it.
+</li><li>Drag a selected layer to move it. Use the arrow keys to nudge it 0.1 in (1 in with Shift).
+</li><li>The handles on the selection box:
+<ul><li><strong>bottom-right arrow</strong>: resize;
+</li><li><strong>top-right circle</strong>: rotate;
+</li><li><strong>top-left ×</strong>: delete;
+</li><li><strong>bottom-left lock</strong>: keep proportions on or off while resizing.
+</li></ul>
+</li><li>For exact values, type into <strong>Size</strong>, <strong>Rotate</strong> and <strong>Position</strong> in the edit bar. Click <strong>linked</strong> between width and height to switch it to <strong>free</strong>, so you can change one without the other.
+</li></ul>
+<h3 id="moving-around-the-canvas">Moving around the canvas</h3>
+<ul><li>Scroll the mouse wheel to zoom, or use <strong>–</strong>, <strong>+</strong> and <strong>Fit</strong>.
+</li><li>To pan, drag with the middle or right mouse button, or hold <strong>Space</strong> and drag.
+</li></ul>
+<hr>
+<h2 id="3-home-projects-and-tabs">3. Home, projects and tabs</h2>
+<h3 id="home">Home</h3>
+<p><strong>Home</strong> in the header opens the home page. It has a search box, buttons for a <strong>Blank canvas</strong>, <strong>Upload image / SVG</strong> and <strong>Project types</strong>, and your recent projects.</p>
+<p><img src="images/home-studio.png" alt="Home page, Studio layout"></p>
+<p>There are four home layouts to choose from at the bottom left under <strong>Home layout</strong>: Studio, Gallery, Outcomes and Console. They show the same things arranged differently.</p>
+<table><thead><tr><th>Gallery</th><th>Outcomes</th><th>Console</th></tr></thead><tbody>
+<tr><td><img src="images/home-gallery.png" alt="Gallery"></td><td><img src="images/home-outcomes.png" alt="Outcomes"></td><td><img src="images/home-console.png" alt="Console"></td></tr>
+</tbody></table>
+<p>Type in the search box to find project types:</p>
+<p><img src="images/home-search.png" alt="Searching for "card""></p>
+<h3 id="project-types">Project types</h3>
+<p><strong>New Project</strong> (or <strong>Project types</strong>) asks what you want to make. Each type chooses a suitable material and mat for you, and items such as bottles, mugs and T-shirts show their design area on the canvas.</p>
+<p><img src="images/project-types.png" alt="Choosing a project type"></p>
+<table><thead><tr><th>Type</th><th>Sizes</th><th>Notes</th></tr></thead><tbody>
+<tr><td>Blank Canvas</td><td>—</td><td>Anything you like.</td></tr>
+<tr><td>Vinyl Decal</td><td>Water bottle, notebook, mug, car window, stemware, phone, glass, tumbler, custom</td><td>Adhesive vinyl, transfer tape, weeding tool, fine-point blade.</td></tr>
+<tr><td>Iron-On T-Shirt</td><td>Men's, women's, baby bodysuit, child/youth, custom</td><td>The design is cut <strong>mirrored</strong> automatically.</td></tr>
+<tr><td>Card</td><td>Folded card (A2), insert card</td><td>Cardstock; add a <strong>Score line</strong> for the fold.</td></tr>
+<tr><td>Cardstock Cutout</td><td>Gift tag, bookmark, holder, custom</td><td>Heavier card may need two passes.</td></tr>
+<tr><td>Stickers &amp; Labels</td><td>Letter or A4 sheets</td><td>Print then cut.</td></tr>
+<tr><td>Engrave</td><td>11.5 × 11.5 in area</td><td>Uses the Engrave Tip (or Engraving Tool on newer models).</td></tr>
+<tr><td>Iron-on Accessories</td><td>Hats, bags, curved items</td><td></td></tr>
+<tr><td>DTF Transfer</td><td></td><td>For a DTF printer; prints the whole design.</td></tr>
+</tbody></table>
+<h3 id="my-stuff">My Stuff</h3>
+<p><strong>My Stuff</strong> lists every project saved in your projects folder, with a picture of each. Search by name, <strong>Refresh</strong>, <strong>Open a file…</strong> from anywhere, or start a <strong>New Project</strong>. Click a project to open it.</p>
+<p><img src="images/my-stuff.png" alt="My Stuff"></p>
+<h3 id="tabs">Tabs</h3>
+<p>You can have several projects open at once. Each has its own tab above the edit bar; click a tab to switch, <strong>+</strong> to open a new one, and <strong>×</strong> to close one. If a project has unsaved changes, MatCraft asks before closing its tab. Opening a project that is already open brings its tab to the front.</p>
+<p><img src="images/tabs.png" alt="Three projects open in tabs"></p>
+<hr>
+<h2 id="4-adding-to-your-design">4. Adding to your design</h2>
+<h3 id="shapes">Shapes</h3>
+<p>Click <strong>Shapes</strong> in the left bar, then click a shape to add it: square, circle, triangle, star, heart, hexagon, pentagon, octagon, diamond, rectangle, rounded square, oval, plus, half circle, shield and a score line.</p>
+<p><img src="images/shapes.png" alt="The Shapes drawer"></p>
+<p>New shapes get the next colour in the palette. Each colour is cut on its own mat (see <a href="#12-prepare-mats">Prepare mats</a>), so change the colour (the swatch in the edit bar) to choose which mat a layer goes on.</p>
+<h3 id="monogram">Monogram</h3>
+<p>The <strong>Text</strong> drawer has a <strong>Monogram</strong> maker:</p>
+<ol><li>Type up to three initials.
+</li><li>Choose a style: <strong>Classic</strong> (the middle initial, the surname, is bigger) or <strong>Block</strong>.
+</li><li>Choose a frame: <strong>None</strong>, <strong>Circle</strong> or <strong>Square</strong>.
+</li><li>Click <strong>Add monogram</strong>.
+</li></ol>
+<p>The monogram is added as one group. Each letter is still text, so you can double-click it to retype it.</p>
+<p><img src="images/monogram.png" alt="A circle-framed monogram"></p>
+<hr>
+<h2 id="5-text-and-fonts">5. Text and fonts</h2>
+<h3 id="adding-text">Adding text</h3>
+<ol><li>Click <strong>Text</strong> in the left bar.
+</li><li>Type in the box and click <strong>Add text</strong>.
+</li></ol>
+<p>To change the words later, <strong>double-click the text on the canvas</strong> and type. While typing:</p>
+<ul><li>Click to place the cursor; <strong>drag</strong> to highlight part of the text; <strong>double-click</strong> a word to highlight it; <strong>Ctrl+A</strong> highlights everything.
+</li><li><strong>Shift + arrow keys</strong>, <strong>Home</strong> and <strong>End</strong> extend the highlight. Typing replaces it.
+</li><li><strong>Ctrl+C</strong>, <strong>Ctrl+X</strong>, <strong>Ctrl+V</strong> copy, cut and paste. <strong>Enter</strong> starts a new line. <strong>Esc</strong> finishes.
+</li></ul>
+<p><img src="images/select-text.png" alt="Part of the text highlighted"></p>
+<h3 id="the-text-bar">The Text bar</h3>
+<p>When a text layer is selected, the Text bar shows:</p>
+<ul><li>the words;
+</li><li>the <strong>font</strong> (see below);
+</li><li><strong>B</strong> (bold) and <strong>I</strong> (italic). If the font has no bold or italic of its own, MatCraft makes one;
+</li><li><strong>Letter</strong> spacing and <strong>Line</strong> spacing;
+</li><li>alignment: <strong>Left</strong>, <strong>Center</strong>, <strong>Right</strong>;
+</li><li><strong>Curve</strong>: bends the text along an arc (positive bends up, negative down);
+</li><li><strong>Ungroup letters</strong>: splits the text into one layer per letter, so you can move them one by one;
+</li><li><strong>Ungroup lines</strong> (only for text with more than one line): splits it into one text layer per line.
+</li></ul>
+<p><img src="images/text-drawer.png" alt="The Text drawer and Text bar"></p>
+<p><strong>Ungroup lines.</strong> Text with several lines can be split into one layer per line with <strong>Ungroup lines</strong> in the Text bar. Each line stays editable text, in the same place.</p>
+<p><img src="images/ungroup-lines.png" alt="Two lines ungrouped into two layers"></p>
+<h3 id="choosing-a-font">Choosing a font</h3>
+<p>Click the font name in the Text bar. The list shows each font's name <strong>written in that font</strong>, followed by its name in brackets.</p>
+<p><img src="images/font-list.png" alt="The font list"></p>
+<ul><li>Type to search. <strong>Up</strong> and <strong>Down</strong> try each font live on your text; <strong>Page Up/Down</strong> jump ten at a time; <strong>Enter</strong> keeps the font; <strong>Esc</strong> goes back to the one you had.
+</li><li>MatCraft comes with about 2,100 font families from Google Fonts, all free to use, plus the fonts on your computer.
+</li><li><strong>Load a font file…</strong> adds a TTF or OTF font of your own.
+</li></ul>
+<h3 id="writing-fonts-for-pens">Writing fonts for pens</h3>
+<p>Fonts marked with a <strong>pencil</strong> in the list are writing fonts: each letter is a single line, drawn by a pen rather than cut as an outline. MatCraft includes <strong>ZnikoSL</strong>. Choosing a writing font switches the layer to <strong>Draw</strong> automatically.</p>
+<p><img src="images/pen-font.png" alt="Text in a single-line writing font, set to Draw"></p>
+<p>You can load other single-line fonts (SVG-in-OpenType single-line fonts) with <strong>Load a font file…</strong>.</p>
+<hr>
+<h2 id="6-uploading-pictures-and-files">6. Uploading pictures and files</h2>
+<p>Click <strong>Upload</strong> in the left bar. You can bring in:</p>
+<ul><li><strong>SVG</strong> and <strong>DXF</strong> drawings: they come in as outlines, one layer per colour;
+</li><li><strong>PNG, JPG, BMP, GIF or WebP</strong> pictures: they open the upload window, where MatCraft turns them into cut lines.
+</li></ul>
+<p>Drop files onto the drawer (or anywhere on the window), click <strong>Choose files…</strong>, or type a file's path (or paste SVG text) and click <strong>Upload this</strong>.</p>
+<p><img src="images/upload-drawer.png" alt="The Upload drawer"></p>
+<h3 id="the-upload-window">The upload window</h3>
+<p><img src="images/upload-window.png" alt="The upload window"></p>
+<p><strong>How should this picture be made?</strong></p>
+<ul><li><strong>Cut image</strong>: traces the picture into cut lines. Pictures with several colours become one layer per colour.
+</li><li><strong>Print then cut</strong>: keeps the picture to print and cuts around its outline (see <a href="#10-print-then-cut-and-pattern-fills">Print then cut</a>).
+</li><li><strong>Engrave photo</strong>: engraves the picture as rows of lines (see <a href="#11-engraving">Engraving</a>).
+</li></ul>
+<p><strong>Clean up</strong></p>
+<ul><li><strong>Remove the background colour</strong> and <strong>how much</strong>: takes away the background (usually white). Raise <em>how much</em> to remove more of the colours close to it.
+</li><li><strong>Swap kept and removed</strong>: keeps the background instead.
+</li><li><strong>Click to erase</strong>: tick it, then click any area of the picture to remove it (all the connected, similar-coloured pixels). <strong>Undo erase</strong> takes back the last click, <strong>Clear</strong> takes back all of them.
+</li><li><strong>smoothing</strong>: higher gives smoother curves, lower follows the pixels more closely.
+</li></ul>
+<p><strong>Size</strong>: the width in inches (the height follows).</p>
+<p>The preview shows the <strong>Original</strong> and <strong>What will be cut</strong>, side by side or one at a time. <strong>Show cut lines</strong> draws the traced lines. Zoom with the wheel, drag to move, or use <strong>1:1</strong> and <strong>Fit</strong>.</p>
+<p>Click <strong>Add to canvas</strong> when it looks right, or <strong>Save as SVG…</strong> to keep the traced lines as a file.</p>
+<h3 id="svg-converter">SVG converter</h3>
+<p>The Upload drawer also has an <strong>SVG converter</strong>: <strong>Convert files to SVG…</strong> turns photos, drawings and DXF files into cut-ready SVG files saved next to the originals, without adding them to your design.</p>
+<hr>
+<h2 id="7-drawing-your-own-shapes-pen-and-nodes">7. Drawing your own shapes: Pen and Nodes</h2>
+<h3 id="pen">Pen</h3>
+<p>Click <strong>Pen</strong> in the left bar, then:</p>
+<ul><li><strong>click</strong> to place a point;
+</li><li><strong>click and drag</strong> to make a curve;
+</li><li><strong>click the first point</strong> (or press <strong>Enter</strong>) to close and finish the shape;
+</li><li><strong>Esc</strong> cancels.
+</li></ul>
+<p><img src="images/pen-tool.png" alt="Drawing with the Pen"></p>
+<h3 id="nodes">Nodes</h3>
+<p>Select one layer and click <strong>Nodes</strong> to edit its points:</p>
+<ul><li><strong>drag</strong> a point to move it;
+</li><li><strong>double-click</strong> a point to delete it;
+</li><li><strong>click an edge</strong> to add a point.
+</li></ul>
+<p><img src="images/nodes.png" alt="Editing the points of a star"></p>
+<hr>
+<h2 id="8-editing-your-design">8. Editing your design</h2>
+<h3 id="edit-menu">Edit menu</h3>
+<table><thead><tr><th>Command</th><th>Shortcut</th></tr></thead><tbody>
+<tr><td>Undo / Redo</td><td>Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z)</td></tr>
+<tr><td>Cut, Copy, Paste</td><td>Ctrl+X, Ctrl+C, Ctrl+V</td></tr>
+<tr><td>Duplicate</td><td>Ctrl+D</td></tr>
+<tr><td>Delete</td><td>Delete or Backspace</td></tr>
+<tr><td>Select all</td><td>Ctrl+A</td></tr>
+<tr><td>Deselect</td><td>Esc</td></tr>
+</tbody></table>
+<h3 id="align-arrange-flip">Align, Arrange, Flip</h3>
+<ul><li><strong>Align</strong>: align left, center horizontally, align right, align top, center vertically, align bottom, center, and distribute horizontally or vertically (three or more layers).
+</li><li><strong>Arrange</strong>: send to back, move backward, move forward, send to front.
+</li><li><strong>Flip</strong>: flip horizontal, flip vertical.
+</li></ul>
+<p><strong>Snap to align</strong> (on by default, see Settings → Canvas) shows pink guide lines and snaps to other layers while you move.</p>
+<h3 id="offset">Offset</h3>
+<p><strong>Offset</strong> makes a new outline around the selection (or inside it, with a negative distance). It is shown dashed on the canvas until you click <strong>Apply</strong>. Choose <strong>Rounded</strong> or <strong>Sharp</strong> corners.</p>
+<p><img src="images/offset.png" alt="Offset with sharp corners"></p>
+<h3 id="warp">Warp</h3>
+<p><strong>Warp</strong> bends the selection into an <strong>Arch</strong>, <strong>Bulge</strong> or <strong>Wave</strong>. Drag <strong>amount</strong> (negative bends the other way); the result is shown dashed on the canvas until you click <strong>Apply</strong>. Text becomes outlines when warped.</p>
+<p><img src="images/warp.png" alt="Warp: arch"></p>
+<h3 id="combining-shapes">Combining shapes</h3>
+<p>Select two or more layers, then:</p>
+<ul><li><strong>Combine</strong> → <strong>Weld</strong> or <strong>Unite</strong>: join them into one shape (overlaps disappear);
+</li><li><strong>Combine</strong> → <strong>Subtract</strong>: cut the top layer's shape out of the ones below;
+</li><li><strong>Combine</strong> → <strong>Intersect</strong>: keep only where they overlap;
+</li><li><strong>Combine</strong> → <strong>Exclude</strong>: keep everything except where they overlap;
+</li><li><strong>Slice</strong> (two layers): cut them into all their separate pieces.
+</li></ul>
+<h3 id="contour">Contour</h3>
+<p><strong>Contour</strong> lets you hide shapes inside a layer (for example the inside of a letter, or a part of a traced picture). Untick a shape to leave it out of the cut; hidden shapes show dashed. <strong>Hide inner shapes</strong> and <strong>Show all</strong> do it in one click.</p>
+<h3 id="group-and-attach">Group and Attach</h3>
+<p>These look alike but do different things:</p>
+<ul><li><strong>Group</strong> (Ctrl+G, ungroup Ctrl+Shift+G) keeps layers together <strong>on the canvas</strong> so they move and resize as one. Each colour still goes to its own mat.
+</li><li><strong>Attach</strong> keeps layers together <strong>on the mat</strong>: they are cut in exactly the positions you see on the canvas, on one mat, even if they are different colours. Use it for a design with several colours that must line up, such as a pen-drawn label inside a cut-out (see <a href="#tutorial-2-a-layered-greeting-card">Tutorial 2</a>). <strong>Detach</strong> undoes it.
+</li></ul>
+<h3 id="colour-sync">Colour Sync</h3>
+<p>The <strong>Colours</strong> button at the top of the Layers panel opens <strong>Colour Sync</strong>. It lists every cut colour and its layers. Since each colour is its own mat, you can reduce the number of mats by moving layers to another colour: <strong>Move to</strong> for one layer, <strong>Move all to</strong> for a whole colour.</p>
+<p><img src="images/colour-sync.png" alt="Colour Sync"></p>
+<hr>
+<h2 id="9-layers-and-operations">9. Layers and operations</h2>
+<p>Every layer has an <strong>operation</strong>: what the machine does with it. Choose it in the Layers panel's <strong>Operation</strong> box or the drop-down in the edit bar.</p>
+<table><thead><tr><th>Operation</th><th>What the machine does</th><th>Tool</th></tr></thead><tbody>
+<tr><td><strong>Cut</strong></td><td>Cuts the outline.</td><td>Blade in clamp B</td></tr>
+<tr><td><strong>Draw</strong></td><td>Draws the outline with a pen or marker.</td><td>Pen in clamp A</td></tr>
+<tr><td><strong>Score</strong></td><td>Presses a fold line.</td><td>Scoring wheel in clamp B</td></tr>
+<tr><td><strong>Engrave</strong></td><td>Engraves the design.</td><td>Engrave Tip / Engraving Tool in clamp B</td></tr>
+<tr><td><strong>Deboss</strong></td><td>Presses the design in.</td><td>Debossing tip in clamp B</td></tr>
+<tr><td><strong>Wave</strong></td><td>Cuts a wavy edge.</td><td>Wavy blade (QuickSwap) in clamp B</td></tr>
+<tr><td><strong>Perforate</strong></td><td>Cuts a tear line.</td><td>Perforation blade (QuickSwap) in clamp B</td></tr>
+<tr><td><strong>Print then cut</strong></td><td>Prints the filled design, then cuts its outline.</td><td>Printer, then blade in clamp B</td></tr>
+<tr><td><strong>Guide</strong></td><td>Nothing: shown on the canvas only.</td><td>—</td></tr>
+</tbody></table>
+<p>In the Layers list, the eye shows or hides a layer (hidden layers are not cut). Click a layer to select it; Shift-click to select several.</p>
+<hr>
+<h2 id="10-print-then-cut-and-pattern-fills">10. Print then cut and pattern fills</h2>
+<p><strong>Print then cut</strong> is for stickers, labels and anything printed: you print the design on your home printer, put the sheet on the mat, and the machine cuts around each printed piece.</p>
+<h3 id="flatten">Flatten</h3>
+<p>Select some layers and click <strong>Flatten</strong>. They become one printed image: all set to <strong>Print then cut</strong> and attached together. <strong>Unflatten</strong> turns them back into separate cut layers.</p>
+<p><img src="images/flatten.png" alt="A flattened design on the print then cut page"></p>
+<h3 id="pattern-fills">Pattern fills</h3>
+<p>A print then cut layer can be filled with a <strong>pattern</strong> instead of a plain colour. Select the layer, set it to <strong>Print then cut</strong>, then in the <strong>Print</strong> bar choose <strong>Fill → Pattern</strong>:</p>
+<ul><li><strong>Pattern</strong>: Stripes, Polka dots, Checks, Gingham, Plaid, Chevron, Waves, Hearts, Stars, Diamonds, or <strong>Your picture</strong> (choose any picture to repeat);
+</li><li>two colours: the pattern colour and the background (<strong>Swap colours</strong> swaps them);
+</li><li><strong>Repeat</strong>: the size of one repeat of the pattern;
+</li><li><strong>Angle</strong>: turns the pattern.
+</li></ul>
+<p><strong>Fill → Colour</strong> goes back to a plain colour.</p>
+<p><img src="images/patterns.png" alt="Ten pattern fills"></p>
+<p>The pattern keeps its size when you resize the layer. It prints exactly as it shows:</p>
+<p><img src="images/print-mat.png" alt="The same patterns on the print then cut page"></p>
+<blockquote><p><strong>Note:</strong> MatCraft prepares and saves the print page (Prepare mats → <strong>Save mats as SVG files</strong>, then print it at 100 %). Cutting printed sheets automatically, using the sensor marks, is not finished yet.</p></blockquote>
+<hr>
+<h2 id="11-engraving">11. Engraving</h2>
+<p>Choose the <strong>Engrave</strong> project type (everything you add to it is engraved), or set any layer to <strong>Engrave</strong>. The <strong>Engrave</strong> bar then sets how it's engraved:</p>
+<ul><li><strong>Outline</strong>: along the outline only;
+</li><li><strong>Fill</strong>: the whole shape, with a line pattern (horizontal, vertical, grid, slashes, cross-hatch and more), <strong>Spacing</strong> between lines, an <strong>Edge margin</strong>, and the fill rule (<strong>Non-zero</strong> or <strong>Even-odd</strong>) for overlapping outlines;
+</li><li><strong>Photo</strong> (for uploaded pictures): rows of lines, closer where the picture is darker, with <strong>Line spacing</strong>, <strong>Brightness</strong> and <strong>Swap light and dark</strong>.
+</li></ul>
+<p><img src="images/engrave.png" alt="An engrave project with filled shapes and text"></p>
+<p>In an Engrave project, the dashed area on the canvas is the engraving area. Place your material on the mat where it sits on the screen and tape all four sides so it can't shift.</p>
+<hr>
+<h2 id="12-prepare-mats">12. Prepare mats</h2>
+<p>Click <strong>Make it &gt;</strong> to prepare your mats.</p>
+<p><img src="images/prepare-mats.png" alt="Prepare mats"></p>
+<p><strong>The mats</strong> (left). MatCraft makes one mat for each cut colour, and a print then cut page if you have printed layers. Click a mat to see it. The count turns red if something doesn't fit.</p>
+<p><strong>The mat</strong> (middle). Your pieces are laid out on the mat, leaving a margin. You can:</p>
+<ul><li><strong>drag a piece</strong> to place it by hand. It is cut exactly where you put it.
+</li><li><strong>move a piece to another mat</strong>: click it (or right-click it) and choose <strong>Move to another mat</strong> → any other mat, or <strong>A new mat</strong>. The piece keeps its colour and goes into the next free spot.
+</li><li><strong>Reset positions</strong> puts every piece back where MatCraft placed it.
+</li></ul>
+<table><thead><tr><th>A piece moved by hand</th><th>The star moved onto the heart's mat</th></tr></thead><tbody>
+<tr><td><img src="images/mat-move.png" alt="A piece placed by hand"></td><td><img src="images/mat-between.png" alt="Moving a piece to another mat"></td></tr>
+</tbody></table>
+<p><strong>Settings</strong> (right):</p>
+<ul><li><strong>Material</strong>: choose what you're cutting. The pressure and number of passes are set for it. There are 17 materials built in (printer paper, cardstock, vinyl, iron-on, sticker paper, felt, fabric, faux leather, chipboard, balsa, craft foam, magnet sheet, and engraving materials), plus your own (see <a href="#16-settings">Settings → Machines</a>).
+</li><li><strong>Load these tools</strong>: the tools the design needs, in clamp order.
+</li><li><strong>Mat</strong>: 12 × 12 in, 12 × 24 in, or the card mat. <strong>Mirror the design</strong> for iron-on (turned on for you in iron-on projects).
+</li><li><strong>Send to machine</strong>: <strong>Go</strong> (see <a href="#14-cutting">Cutting</a>), <strong>Connect machine</strong>, and <strong>Save mats as SVG files</strong> to keep a copy of each mat.
+</li></ul>
+<p><strong>Back to canvas</strong> returns to your design.</p>
+<hr>
+<h2 id="13-connecting-your-machine">13. Connecting your machine</h2>
+<p>Click the machine status in the header (or <strong>Machine</strong> in the left bar) to open the <strong>Machine</strong> panel.</p>
+<p><img src="images/machine.png" alt="The Machine panel"></p>
+<h3 id="first-time-the-encryption-key">First time: the encryption key</h3>
+<p>The Maker only accepts encrypted commands. MatCraft reads the key from your Design Space profile:</p>
+<ol><li>Make sure Design Space has run and signed in on this computer at least once.
+</li><li>In the Machine panel, open <strong>Encryption</strong> and click <strong>Import from Design Space profile</strong>.
+</li></ol>
+<p>You only need to do this once per machine.</p>
+<h3 id="connecting">Connecting</h3>
+<p>Choose how the machine is connected:</p>
+<ul><li><strong>USB cable</strong> (Windows and Linux): plug it in and turn the machine on. <strong>Port</strong> can stay on <strong>Find automatically</strong>; <strong>Test USB</strong> checks the cable.
+</li><li><strong>Bluetooth (Linux)</strong>: turn on Bluetooth and the machine, then <strong>Pair and trust now</strong>.
+</li><li><strong>Serial device</strong>: a named serial port.
+</li><li><strong>Demo machine</strong>: a pretend machine that answers every command, to try the app without a Maker.
+</li></ul>
+<p>Click <strong>Connect</strong>. The status turns green and shows <strong>Ready for commands</strong>.</p>
+<p><img src="images/machine-demo.png" alt="Connected (here to the demo machine)"></p>
+<p><strong>Serial number &amp; activation</strong> reads the machine's serial number over USB. MatCraft never pretends to be another machine: using someone else's serial would stop their machine working, so it isn't offered.</p>
+<h3 id="other-things-in-the-machine-panel">Other things in the Machine panel</h3>
+<ul><li><strong>Cut pressure</strong> and <strong>Mat margin</strong>: advanced overrides. Leave the margin at 0.25 in to match Design Space's placement.
+</li><li><strong>Load / unload mat</strong>: feeds a mat in or ejects it (the same as the machine's Load button).
+</li><li><strong>Commands</strong>: maintenance commands such as <strong>Home the blade turn</strong> and <strong>Wake / flush</strong>.
+</li><li>The <strong>log</strong> at the bottom shows every message to and from the machine. It is also saved to <code>machine-log.txt</code> in the settings folder, which helps if something goes wrong.
+</li></ul>
+<p>Tick <strong>Autoconnect</strong> in Settings → Machines to connect when MatCraft starts.</p>
+<hr>
+<h2 id="14-cutting">14. Cutting</h2>
+<ol><li>In <strong>Prepare mats</strong>, check the <strong>Material</strong> and <strong>Load these tools</strong>.
+</li><li>Put the material on the mat, push the mat against the guides and press the machine's <strong>Load</strong> button (or <strong>Load / unload mat</strong> in the Machine panel).
+</li><li>Click <strong>Go</strong>.
+</li><li>When the machine's <strong>Go</strong> button flashes, press it.
+</li></ol>
+<p><img src="images/cut-progress.png" alt="Cutting in progress"></p>
+<p>While it cuts, keep the machine powered and don't move the mat. <strong>Stop cutting</strong> stops it.</p>
+<p>If the design uses more than one tool (for example <strong>Draw</strong> and <strong>Cut</strong>), each is done in its own pass. Between passes MatCraft tells you which tool to load; change it and press <strong>Continue</strong>.</p>
+<p>When it's finished, click <strong>Done</strong> to unload the mat. If you have more mats, click the next one in the list on the left and repeat from step 2.</p>
+<p><img src="images/cut-finished.png" alt="Cut complete"></p>
+<hr>
+<h2 id="15-saving-opening-and-exporting">15. Saving, opening and exporting</h2>
+<ul><li><strong>Save</strong> (header) saves the project to My Stuff, or back where you opened it from.
+</li><li>MatCraft also <strong>autosaves</strong> every minute to My Stuff (Settings → General).
+</li><li>The <strong>Projects</strong> drawer has <strong>Save</strong>, <strong>Open</strong>, <strong>Browse…</strong> and <strong>Export design as SVG…</strong> (one SVG with every visible layer, in millimetres).
+</li><li>Projects are saved as <code>.matcraft.json</code> files, pictures and patterns included. Open them from My Stuff or <strong>Open a file…</strong>.
+</li></ul>
+<p><img src="images/projects-drawer.png" alt="The Projects drawer"></p>
+<hr>
+<h2 id="16-settings">16. Settings</h2>
+<p><strong>Settings</strong> is in the header.</p>
+<table><thead><tr><th>General</th><th>Machines</th></tr></thead><tbody>
+<tr><td><img src="images/settings-0.png" alt="General"></td><td><img src="images/settings-1.png" alt="Machines"></td></tr>
+</tbody></table>
+<p><strong>General</strong>: language, <strong>Autosave</strong> every minute, <strong>Appearance</strong> (light or dark), the projects folder, and the version.</p>
+<p><strong>Machines</strong>: your machine and its <strong>Model</strong> (Maker, Maker 3, Maker 5), <strong>Autoconnect</strong>, <strong>Custom material settings</strong> (name, tool, pressure and passes; your materials appear at the end of the material list), and <strong>Remove this machine</strong>.</p>
+<table><thead><tr><th>Canvas</th><th>Load Type</th><th>System</th></tr></thead><tbody>
+<tr><td><img src="images/settings-2.png" alt="Canvas"></td><td><img src="images/settings-3.png" alt="Load Type"></td><td><img src="images/settings-4.png" alt="System"></td></tr>
+</tbody></table>
+<p><strong>Canvas</strong>: the grid (full, partial or none), <strong>Units</strong> (inches or metric), whether to show the <strong>Operation type</strong> in the edit bar, and <strong>Snap to align</strong>.</p>
+<p><strong>Load Type</strong>: the default mat for each model (none for Smart Materials on newer models, 12 × 12 in, 12 × 24 in, or the card mat) and the <strong>Print then cut page size</strong> (Letter, A4, Legal, Tabloid or A3), with its printable area.</p>
+<p><strong>System</strong>: your computer, the number of fonts found, the settings folder, and the third-party parts MatCraft is built with.</p>
+<hr>
+<h2 id="17-tutorials">17. Tutorials</h2>
+<h3 id="tutorial-1-your-first-cut-a-vinyl-name-decal">Tutorial 1: Your first cut, a vinyl name decal</h3>
+<p>You'll cut a name in adhesive vinyl for a water bottle.</p>
+<ol><li><strong>Home → New Project → Vinyl Decal → Water Bottle (24 oz)</strong>, then <strong>Start Designing</strong>. The design area for the bottle is shown on the canvas.
+</li><li>Click <strong>Text</strong> in the left bar, type your name and click <strong>Add text</strong>.
+</li><li>Click the font name in the Text bar and search for a script font, for example <strong>Pacifico</strong>. Press <strong>Enter</strong> to keep it.
+</li><li>Drag the resize handle until the name fits the design area. Check its width in the edit bar's <strong>Size</strong>.
+</li><li>Script letters overlap, and overlapping letters would be cut apart. Click <strong>Ungroup letters</strong> in the Text bar, keep all the letters selected (drag a box around them), and choose <strong>Combine → Weld</strong> so the name cuts as one piece.
+</li><li>Click <strong>Make it &gt;</strong>. <strong>Adhesive vinyl</strong> is already chosen as the material.
+</li><li>Put the vinyl on the mat, coloured side up. Load the mat, click <strong>Go</strong>, and press the machine's flashing <strong>Go</strong> button.
+</li><li>Click <strong>Done</strong> to unload. Weed away the extra vinyl, put transfer tape on the name and apply it to the bottle.
+</li></ol>
+<h3 id="tutorial-2-a-layered-greeting-card">Tutorial 2: A layered greeting card</h3>
+<p>A folded A2 card (4.25 × 5.5 in when folded) with a heart cut out of the front, a score line for the fold and a pen-written message.</p>
+<ol><li><strong>New Project → Card → Folded Card</strong>. <strong>Cardstock (medium)</strong> is chosen for you.
+</li><li>Add a <strong>Rectangle</strong> from Shapes. In the edit bar, click <strong>linked</strong> (it changes to <strong>free</strong>) and set its <strong>Size</strong> to W 8.5 in, H 5.5 in. This is the card.
+</li><li>Add a <strong>Score line</strong>. Set <strong>Rotate</strong> to 90 deg, its height to 5.5 in, and move it to the middle of the card (4.25 in from the card's left edge). Score lines are set to <strong>Score</strong> automatically.
+</li><li>Add a <strong>Heart</strong>, make it about 2 in wide, and place it on the right half (the front).
+</li><li>Add text, for example "Happy Birthday", and choose a <strong>writing font</strong> (marked with a pencil, such as ZnikoSL). The layer switches to <strong>Draw</strong>. Place it on the left half (the inside).
+</li><li>Select everything (<strong>Ctrl+A</strong>) and click <strong>Attach</strong>, so the cut-out, the fold and the message are all made on one mat exactly where you placed them.
+</li><li><strong>Make it &gt;</strong>. <strong>Load these tools</strong> lists a pen, the scoring wheel and the fine-point blade.
+</li><li>Put the pen in clamp A and click <strong>Go</strong>. MatCraft does each tool in its own pass: between passes it tells you which tool to load. Change it and press <strong>Continue</strong>.
+</li><li><strong>Done</strong>, then fold the card along the score line.
+</li></ol>
+<h3 id="tutorial-3-trace-a-logo-from-a-picture">Tutorial 3: Trace a logo from a picture</h3>
+<ol><li>Click <strong>Upload</strong> and choose a PNG or JPG of the logo.
+</li><li>In the upload window choose <strong>Cut image</strong>.
+</li><li>The white background is removed automatically. If some background is left, raise <strong>how much</strong>.
+</li><li>To remove a part you don't want (a small spot, or a box around the logo), tick <strong>Click to erase</strong> and click it. <strong>Undo erase</strong> if you click the wrong part.
+</li><li>Check <strong>What will be cut</strong>: dark areas are cut, the checkerboard is removed.
+</li><li>Set the <strong>Width</strong> and click <strong>Add to canvas</strong>. A logo with several colours comes in as one layer per colour, grouped.
+</li><li>To cut every colour on one mat, select them all and <strong>Attach</strong>. To cut fewer mats, use <strong>Colours</strong> (Colour Sync) to move layers onto the same colour.
+</li></ol>
+<h3 id="tutorial-4-pattern-filled-stickers">Tutorial 4: Pattern-filled stickers</h3>
+<ol><li><strong>New Project → Stickers &amp; Labels → Decorative Stickers (Letter)</strong>.
+</li><li>Add some shapes (hearts, stars, circles) and arrange them on the page.
+</li><li>Select a shape, set it to <strong>Print then cut</strong>, and in the Print bar choose <strong>Fill → Pattern</strong>. Pick a pattern, its two colours and the repeat size. Do the same for the other shapes.
+</li><li><strong>Make it &gt;</strong>. The shapes are laid out on the print then cut page, inside the printable area for your page size (Settings → Load Type).
+</li><li><strong>Save mats as SVG files</strong> and print the page at <strong>100 %</strong> scale on sticker paper.
+</li></ol>
+<blockquote><p>Cutting the printed sheet with the sensor marks is not finished yet. Until it is, cut the stickers out by hand, or use the saved page in another app.</p></blockquote>
+<h3 id="tutorial-5-engrave-a-metal-tag">Tutorial 5: Engrave a metal tag</h3>
+<ol><li><strong>New Project → Engrave</strong>. The dashed square is the engraving area.
+</li><li>Add a <strong>Rounded square</strong> for the tag's outline. It is set to <strong>Engrave</strong> automatically; leave it on <strong>Outline</strong> in the Engrave bar.
+</li><li>Add text (a name or a phone number) and a heart. Set the heart to <strong>Fill</strong>, with <strong>Cross-hatch</strong> and a spacing of 0.06 in.
+</li><li><strong>Make it &gt;</strong>. <strong>Aluminum sheet (engrave)</strong> is chosen for you; change it if you are engraving something else.
+</li><li>Put the Engrave Tip in clamp B. Place the metal on the mat exactly where the design sits on the screen and tape all four sides.
+</li><li><strong>Go</strong>, then <strong>Done</strong>.
+</li></ol>
+<h3 id="tutorial-6-an-iron-on-t-shirt">Tutorial 6: An iron-on T-shirt</h3>
+<ol><li><strong>New Project → Iron-On T-Shirt → Men's T-Shirt, Large</strong>. The design will be cut <strong>mirrored</strong>; you'll see this in Prepare mats (<strong>Mirror the design</strong> is ticked).
+</li><li>Add your design (text, shapes or an upload).
+</li><li><strong>Make it &gt;</strong>. <strong>Iron-on (heat transfer)</strong> is chosen for you.
+</li><li>Put the iron-on on the mat <strong>shiny side down</strong>, load it and <strong>Go</strong>.
+</li><li>Weed the design and press it onto the shirt with a heat press or iron.
+</li></ol>
+<h3 id="tutorial-7-several-projects-at-once">Tutorial 7: Several projects at once</h3>
+<ol><li>With a project open, click <strong>+</strong> next to its tab to start another.
+</li><li>Open a saved project from <strong>My Stuff</strong>: it opens in a new tab, and your other project stays open.
+</li><li>Switch between tabs at any time. Each keeps its own design, undo history and mat layout.
+</li><li>Close a tab with <strong>×</strong>. If it has unsaved changes, MatCraft asks whether to save first.
+</li></ol>
+<hr>
+<h2 id="18-keyboard-and-mouse">18. Keyboard and mouse</h2>
+<table><thead><tr><th>Action</th><th>Keys / mouse</th></tr></thead><tbody>
+<tr><td>Undo / Redo</td><td>Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z</td></tr>
+<tr><td>Copy / Cut / Paste</td><td>Ctrl+C / Ctrl+X / Ctrl+V</td></tr>
+<tr><td>Duplicate</td><td>Ctrl+D</td></tr>
+<tr><td>Select all</td><td>Ctrl+A</td></tr>
+<tr><td>Deselect</td><td>Esc</td></tr>
+<tr><td>Delete</td><td>Delete or Backspace</td></tr>
+<tr><td>Group / Ungroup</td><td>Ctrl+G / Ctrl+Shift+G</td></tr>
+<tr><td>Nudge</td><td>Arrow keys (0.1 in), Shift + arrows (1 in)</td></tr>
+<tr><td>Add to the selection</td><td>Shift-click</td></tr>
+<tr><td>Select with a box</td><td>Drag on empty canvas</td></tr>
+<tr><td>Zoom</td><td>Mouse wheel, or – / + / Fit</td></tr>
+<tr><td>Pan</td><td>Middle or right mouse drag, or Space + drag</td></tr>
+<tr><td>Type into text</td><td>Double-click it</td></tr>
+<tr><td>Highlight a word / everything</td><td>Double-click / Ctrl+A (while typing)</td></tr>
+<tr><td>Font list</td><td>Up / Down to try, Page Up / Down to jump, Enter to keep, Esc to go back</td></tr>
+<tr><td>Pen</td><td>Click for a point, drag for a curve, Enter or click the first point to finish, Esc to cancel</td></tr>
+<tr><td>Nodes</td><td>Drag to move, double-click to delete, click an edge to add</td></tr>
+</tbody></table>
+<hr>
+<h2 id="19-troubleshooting">19. Troubleshooting</h2>
+<p><strong>"Machine not connected" and Connect does nothing.</strong> Make sure the machine is on and the USB cable is plugged in, then click <strong>Test USB</strong>. On Linux (Bazzite), if the port won't open, add your account to the <code>dialout</code> group, then log out and back in.</p>
+<p><strong>The machine doesn't respond to commands, or the log shows encryption errors.</strong> Import the key again: Machine panel → <strong>Encryption</strong> → <strong>Import from Design Space profile</strong>. Design Space must have signed in on this computer at least once.</p>
+<p><strong>"Some pieces don't fit on this mat."</strong> Make the pieces smaller, choose the 12 × 24 in mat, or move some pieces to another mat (<strong>Move to another mat → A new mat</strong>).</p>
+<p><strong>Too many mats.</strong> Each cut colour is its own mat. Use <strong>Colours</strong> (Colour Sync) to move layers to fewer colours, <strong>Attach</strong> layers that should be cut together, or move pieces between mats in Prepare mats.</p>
+<p><strong>Cut lines are in the wrong place on the material.</strong> Pieces are cut where they show on the mat preview. If you dragged pieces by hand, check them, or click <strong>Reset positions</strong>. Leave the <strong>Mat margin</strong> at 0.25 in.</p>
+<p><strong>A traced picture lost thin lines, or kept background.</strong> In the upload window, lower or raise <strong>how much</strong>, use <strong>Click to erase</strong> for leftover background, and lower <strong>smoothing</strong> for fine details.</p>
+<p><strong>The font list shows "Looking for fonts on this computer…".</strong> MatCraft reads its fonts in the background when it starts. It takes about a second (longer the very first time).</p>
+<p><strong>Something went wrong while cutting.</strong> The machine log (Machine panel) shows what was sent and received, and it is saved to <code>machine-log.txt</code> in the settings folder (Settings → System shows where).</p>
+<hr>
+<h2 id="20-for-advanced-users">20. For advanced users</h2>
+<h3 id="compare">Compare</h3>
+<p><strong>Compare</strong> in the left bar shows a table of every Design Space feature next to what MatCraft does, marked <em>Same</em>, <em>Partly</em>, <em>Not yet</em> or <em>Only here</em>, with a second tab on how the machine is driven.</p>
+<p><img src="images/compare.png" alt="Compare"></p>
+<h3 id="command-line-options">Command-line options</h3>
+<p>MatCraft accepts a few options, mostly for testing:</p>
+<table><thead><tr><th>Option</th><th>What it does</th></tr></thead><tbody>
+<tr><td><code>--size 1400x900</code></td><td>Open at a set window size.</td></tr>
+<tr><td><code>--screenshot file.png</code></td><td>Draw a few frames, save a picture of the window and quit.</td></tr>
+<tr><td><code>--feature selftest</code></td><td>Run the built-in self-test (about 110 checks of the design, mat and file features) and print PASS/FAIL for each. Set <code>MATCRAFT_SELFTEST_DIR</code> to choose where its files go.</td></tr>
+<tr><td><code>--demo</code></td><td>Connect to the demo machine on start.</td></tr>
+<tr><td><code>--machine</code>, <code>--make</code>, <code>--compare</code>, <code>--settings N</code>, <code>--drawer NAME</code></td><td>Open that screen.</td></tr>
+</tbody></table>
+<hr>
+<p><em>MatCraft is an independent app. It is not made by, or affiliated with, Cricut, Inc. "Cricut", "Maker" and "Design Space" are trademarks of Cricut, Inc., used here only to say which machine and software MatCraft works with.</em></p>
+</main></body></html>

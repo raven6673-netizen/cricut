@@ -4,6 +4,8 @@ MatCraft is a desktop app for designing projects and cutting, drawing, scoring a
 
 This guide covers every part of the app, with step-by-step tutorials. If you are new, read **[Getting started](#1-getting-started)** and **[A tour of the window](#2-a-tour-of-the-window)**, then do **[Tutorial 1](#tutorial-1-your-first-cut-a-vinyl-name-decal)**.
 
+This guide is installed with the app: click **Help** at the top right of the MatCraft window to open it in your web browser.
+
 ![The MatCraft design screen](images/canvas.png)
 
 ---
