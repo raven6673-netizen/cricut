@@ -176,6 +176,27 @@ pub fn font_data(family: &str, bold: bool, italic: bool) -> Arc<(Vec<u8>, u32)> 
     v
 }
 
+/// Run `f` on a family's regular font bytes without keeping them (for previews in the font list,
+/// which may visit thousands of fonts). None while fonts are still being read or when not found.
+pub fn with_face<R>(family: &str, f: impl FnOnce(&[u8], u32) -> R) -> Option<R> {
+    if family.is_empty() {
+        return Some(f(epaint_default_fonts::UBUNTU_LIGHT, 0));
+    }
+    if let Some(e) = extras().lock().unwrap().iter().find(|e| e.name == family) {
+        let d = e.data.clone();
+        return Some(f(&d.0, d.1));
+    }
+    let d = DB.get()?;
+    let q = fontdb::Query {
+        families: &[fontdb::Family::Name(family)],
+        weight: fontdb::Weight::NORMAL,
+        stretch: fontdb::Stretch::Normal,
+        style: fontdb::Style::Normal,
+    };
+    let id = d.db.query(&q)?;
+    d.db.with_face_data(id, |data, idx| f(data, idx))
+}
+
 /// Whether the asked style exists as its own font file (otherwise it's made from the regular one).
 pub fn has_style(family: &str, bold: bool, italic: bool) -> bool {
     let Some(d) = DB.get() else { return false };
@@ -196,6 +217,9 @@ mod tests {
         let dir = super::library_dir().expect("no font library: run fetch-fonts.ps1");
         let t = std::time::Instant::now();
         let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        println!("system: {} faces in {:?}", db.len(), t.elapsed());
+        let t = std::time::Instant::now();
         db.load_fonts_dir(dir);
         let mut fams: Vec<String> = db.faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).collect();
         fams.sort();
