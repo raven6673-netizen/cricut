@@ -528,6 +528,8 @@ struct FontPicker {
     just_opened: bool,
     scroll_to: bool,
     anchor: Rect,
+    /// Each font's name drawn in that font, made as rows come into view.
+    previews: HashMap<String, Option<egui::TextureHandle>>,
 }
 
 /// Typing straight into a text layer on the canvas.
@@ -1347,6 +1349,29 @@ impl App {
                     regen_text(it);
                 }
                 self.select_index(2);
+            }
+            "font-list" => {
+                if let Some(it) = self.items.get_mut(2) {
+                    it.text = Some("Hello there".into());
+                    regen_text(it);
+                }
+                self.select_index(2);
+                // wait for the font list so the screenshot shows the previews
+                for _ in 0..300 {
+                    if fonts::families().is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                self.font_picker = Some(FontPicker {
+                    filter: String::new(),
+                    highlight: 0,
+                    original: String::new(),
+                    just_opened: false,
+                    scroll_to: false,
+                    anchor: Rect::from_min_size(pos2(300.0, 90.0), vec2(160.0, 30.0)),
+                    previews: HashMap::new(),
+                });
             }
             "tabs" => {
                 self.project_name = "Shark logo".into();
@@ -3406,6 +3431,91 @@ impl App {
 
 // ---------------------------------------------------------------- drawing helpers
 
+/// A font's name drawn in that font, as a white image with soft edges for the font list (tinted
+/// when drawn). Letters are 11 points tall to the capitals; long names are cut off.
+fn font_preview_image(family: &str, ppp: f32) -> Option<egui::ColorImage> {
+    if family.is_empty() {
+        return None;
+    }
+    let opts = TextOpts { font: family.to_string(), ..Default::default() };
+    let contours: Vec<Contour> = fonts::with_face(family, |d, i| geometry::layout_text(family, d, i, &opts))?.into_iter().flatten().collect();
+    if contours.is_empty() {
+        return None;
+    }
+    let pen = fonts::is_single_line(family);
+    const SS: usize = 4; // samples across each pixel, each way
+    let (h_pt, base_pt, cap_pt, max_w_pt) = (24.0, 17.0, 11.0, 210.0);
+    let s = cap_pt * ppp * SS as f32;
+    let (min, max) = geometry::bounds(contours.iter().flatten().copied());
+    let w = (((max.x - min.x) * cap_pt + 2.0).min(max_w_pt) * ppp).ceil() as usize;
+    let h = (h_pt * ppp).ceil() as usize;
+    let (ws, hs) = (w * SS, h * SS);
+    let map = |p: Pos2| pos2((p.x - min.x) * s + SS as f32, base_pt * ppp * SS as f32 + p.y * s);
+    let mut cov = vec![false; ws * hs];
+    if pen {
+        // single-line fonts: thick strokes
+        let half = (0.06 * s).max(0.7 * SS as f32);
+        for c in &contours {
+            for seg in c.windows(2) {
+                let (a, b) = (map(seg[0]), map(seg[1]));
+                let (x0, x1) = ((a.x.min(b.x) - half).max(0.0) as usize, ((a.x.max(b.x) + half) as usize + 1).min(ws));
+                let (y0, y1) = ((a.y.min(b.y) - half).max(0.0) as usize, ((a.y.max(b.y) + half) as usize + 1).min(hs));
+                let d = b - a;
+                let len2 = d.length_sq().max(1e-6);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let q = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                        let t = ((q - a).dot(d) / len2).clamp(0.0, 1.0);
+                        if (a + d * t - q).length_sq() <= half * half {
+                            cov[y * ws + x] = true;
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        // filled letters, even-odd so the holes stay open
+        let pts: Vec<Vec<Pos2>> = contours.iter().map(|c| c.iter().map(|p| map(*p)).collect()).collect();
+        let mut xs: Vec<f32> = Vec::new();
+        for y in 0..hs {
+            let yc = y as f32 + 0.5;
+            xs.clear();
+            for c in &pts {
+                let n = c.len();
+                for k in 0..n {
+                    let (a, b) = (c[k], c[(k + 1) % n]);
+                    if (a.y <= yc && b.y > yc) || (b.y <= yc && a.y > yc) {
+                        xs.push(a.x + (yc - a.y) / (b.y - a.y) * (b.x - a.x));
+                    }
+                }
+            }
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            for pair in xs.chunks(2) {
+                if pair.len() == 2 {
+                    let x0 = (pair[0] - 0.5).ceil().max(0.0) as usize;
+                    let x1 = ((pair[1] - 0.5).ceil().max(0.0) as usize).min(ws);
+                    for x in x0..x1 {
+                        cov[y * ws + x] = true;
+                    }
+                }
+            }
+        }
+    }
+    let mut px = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let mut n = 0;
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    n += cov[(y * SS + sy) * ws + x * SS + sx] as u32;
+                }
+            }
+            px.push(Color32::from_white_alpha((n * 255 / (SS * SS) as u32) as u8));
+        }
+    }
+    Some(egui::ColorImage::new([w, h], px))
+}
+
 /// Fill outlines with the even-odd rule (holes stay open) by scanning rows of the screen.
 fn fill_even_odd(painter: &egui::Painter, contours: &[Vec<Pos2>], color: Color32) {
     let (min, max) = geometry::bounds(contours.iter().flatten().copied());
@@ -3540,6 +3650,20 @@ fn seg_project(p: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
     let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
     let proj = a + ab * t;
     (t, (p - proj).length())
+}
+
+/// A small pencil, about 12 points long, marking writing (pen) fonts.
+fn draw_pencil(p: &egui::Painter, c: Pos2, col: Color32) {
+    let d = vec2(0.707, -0.707); // along the pencil, toward the top right
+    let n = vec2(0.707, 0.707);
+    let tip = c - d * 6.0;
+    let neck = c - d * 2.5;
+    let end = c + d * 6.0;
+    let s = Stroke::new(1.4, col);
+    p.line_segment([neck + n * 2.2, end + n * 2.2], s);
+    p.line_segment([neck - n * 2.2, end - n * 2.2], s);
+    p.line_segment([end + n * 2.2, end - n * 2.2], s);
+    p.add(Shape::convex_polygon(vec![tip, neck + n * 2.2, neck - n * 2.2], col, Stroke::NONE));
 }
 
 fn draw_icon(p: &egui::Painter, c: Pos2, which: &str, col: Color32) {
@@ -4675,6 +4799,7 @@ impl App {
                                 just_opened: true,
                                 scroll_to: true,
                                 anchor: btn.rect,
+                                previews: HashMap::new(),
                             });
                         }
                     }
@@ -4745,7 +4870,7 @@ impl App {
                                     .inner_margin(10)
                                     .shadow(shadow(18, 40))
                                     .show(ui, |ui| {
-                                        ui.set_width(280.0);
+                                        ui.set_width(380.0);
                                         let search = ui.add(
                                             egui::TextEdit::singleline(&mut fp.filter)
                                                 .hint_text("Search fonts")
@@ -4769,21 +4894,17 @@ impl App {
                                         if fp.scroll_to {
                                             area = area.vertical_scroll_offset((fp.highlight as f32 * row_h - 150.0).max(0.0));
                                         }
+                                        let ppp = ui.ctx().pixels_per_point();
+                                        let mut made = 0;
+                                        let previews = &mut fp.previews;
                                         area.show_rows(ui, 26.0, list.len(), |ui, rows| {
                                             for k in rows {
                                                 let name = &list[k];
                                                 let pen = fonts::is_single_line(name);
-                                                let label = if name.is_empty() {
-                                                    "Built-in (Ubuntu Light)".to_string()
-                                                } else if pen {
-                                                    format!("✎ {name}")
-                                                } else {
-                                                    name.clone()
-                                                };
                                                 let sel = k == fp.highlight;
                                                 let r = ui.add_sized(
                                                     vec2(ui.available_width(), 26.0),
-                                                    egui::Button::new(RichText::new(label).color(if sel { Color32::WHITE } else { INK() }))
+                                                    egui::Button::new("")
                                                         .fill(if sel { SELECT } else { Color32::TRANSPARENT })
                                                         .stroke(Stroke::NONE)
                                                         .corner_radius(CornerRadius::same(6)),
@@ -4791,6 +4912,37 @@ impl App {
                                                 if r.clicked() {
                                                     picked = Some(name.clone());
                                                 }
+                                                let ink = if sel { Color32::WHITE } else { INK() };
+                                                let muted = if sel { Color32::from_white_alpha(200) } else { MUTED() };
+                                                let p = ui.painter().with_clip_rect(r.rect.shrink(2.0));
+                                                let mut x = r.rect.left() + 8.0;
+                                                if pen {
+                                                    draw_pencil(&p, pos2(x + 6.0, r.rect.center().y), ink);
+                                                    x += 18.0;
+                                                }
+                                                // the name drawn in its own font (a few new ones a frame, so scrolling stays smooth)
+                                                if !previews.contains_key(name) && made < 8 {
+                                                    made += 1;
+                                                    let tex = font_preview_image(name, ppp)
+                                                        .map(|img| ui.ctx().load_texture(format!("font-preview-{name}"), img, egui::TextureOptions::LINEAR));
+                                                    // fonts still being read: try again later
+                                                    if tex.is_some() || fonts::families().is_some() {
+                                                        previews.insert(name.clone(), tex);
+                                                    }
+                                                }
+                                                match previews.get(name) {
+                                                    Some(Some(tex)) => {
+                                                        let size = tex.size_vec2() / ppp;
+                                                        let rect = Rect::from_min_size(pos2(x, r.rect.center().y - size.y / 2.0), size);
+                                                        p.image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), ink);
+                                                        x = rect.right() + 8.0;
+                                                    }
+                                                    Some(None) => {}
+                                                    None => ui.ctx().request_repaint(),
+                                                }
+                                                // and its name in the app's own font
+                                                let label = if name.is_empty() { "Built-in (Ubuntu Light)".to_string() } else { format!("({name})") };
+                                                p.text(pos2(x, r.rect.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.0), muted);
                                             }
                                         });
                                         if list.is_empty() {
@@ -4798,7 +4950,11 @@ impl App {
                                         }
                                         ui.label(RichText::new(format!("{} fonts", list.len())).size(11.0).color(MUTED()));
                                         ui.separator();
-                                        ui.label(RichText::new("✎ = writing font: drawn as single lines with a pen").size(11.0).color(MUTED()));
+                                        ui.horizontal(|ui| {
+                                            let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                                            draw_pencil(ui.painter(), r.center(), MUTED());
+                                            ui.label(RichText::new("= writing font: drawn as single lines with a pen").size(11.0).color(MUTED()));
+                                        });
                                         if ui.button("Load a font file...").on_hover_text("Add a TTF or OTF font (single-line SVG-in-OpenType fonts draw as pen lines)").clicked() {
                                             if let Some(path) = rfd::FileDialog::new().set_title("Load a font").add_filter("Fonts", &["ttf", "otf"]).pick_file() {
                                                 match fonts::add_user_font(&path) {
