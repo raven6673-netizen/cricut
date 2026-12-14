@@ -1618,13 +1618,71 @@ pub fn slice(a: &[Contour], b: &[Contour]) -> [Vec<Contour>; 3] {
 
 /// Grow (positive) or shrink (negative) outlines by a distance, with rounded corners.
 pub fn offset_contours(contours: &[Contour], distance: f32) -> Vec<Contour> {
-    use geo::Buffer;
+    offset_contours_styled(contours, distance, false)
+}
+
+/// Like [`offset_contours`], with sharp (mitred) corners when `sharp` is set, as Design Space's
+/// "Sharp" offset corner option. Very spiky corners (under ~15 degrees) are clipped so a thin point
+/// can't shoot far out.
+pub fn offset_contours_styled(contours: &[Contour], distance: f32, sharp: bool) -> Vec<Contour> {
+    use geo::algorithm::buffer::{Buffer, BufferStyle, LineJoin};
     if contours.is_empty() {
         return Vec::new();
     }
     // tidy overlapping parts first so the offset follows the visible outline
     let clean = to_multi(&combine(contours, &[], Combine::Unite));
-    from_multi(&clean.buffer(distance as f64))
+    if sharp {
+        let style = BufferStyle::new(distance as f64).line_join(LineJoin::Miter(0.26));
+        from_multi(&clean.buffer_with_style(style))
+    } else {
+        from_multi(&clean.buffer(distance as f64))
+    }
+}
+
+/// How a shape is bent by [`warp`] (Design Space's Warp tool).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WarpStyle {
+    /// Bend the whole shape into an arch (negative amount: a valley).
+    Arch,
+    /// Swell the middle (negative amount: pinch it).
+    Bulge,
+    /// One full wave from left to right.
+    Wave,
+}
+
+/// Bend outlines inside the box `area` (design inches). `amount` runs -1..1; at 1 an arch rises by
+/// half the box height, a bulge doubles the middle height and a wave swings by half the height.
+/// Long straight edges are split first so they bend smoothly instead of staying straight.
+pub fn warp(contours: &[Contour], area: (Pos2, Pos2), style: WarpStyle, amount: f32) -> Vec<Contour> {
+    let (min, max) = area;
+    let (w, h) = ((max.x - min.x).max(1e-4), (max.y - min.y).max(1e-4));
+    let cy = (min.y + max.y) / 2.0;
+    let step = w.min(h) / 60.0;
+    let bend = |p: Pos2| -> Pos2 {
+        let t = ((p.x - min.x) / w).clamp(0.0, 1.0);
+        match style {
+            WarpStyle::Arch => pos2(p.x, p.y - amount * 0.5 * h * 4.0 * t * (1.0 - t)),
+            WarpStyle::Bulge => pos2(p.x, cy + (p.y - cy) * (1.0 + amount * (std::f32::consts::PI * t).sin())),
+            WarpStyle::Wave => pos2(p.x, p.y - amount * 0.5 * h * (std::f32::consts::TAU * t).sin()),
+        }
+    };
+    contours
+        .iter()
+        .map(|c| {
+            let mut dense: Contour = Vec::with_capacity(c.len() * 2);
+            for (k, &a) in c.iter().enumerate() {
+                dense.push(a);
+                // closed outlines repeat their first point at the end, so open lines stay open
+                if let Some(&b) = c.get(k + 1) {
+                    let n = ((b - a).length() / step).floor() as usize;
+                    for j in 1..n.min(400) {
+                        dense.push(a + (b - a) * (j as f32 / n as f32));
+                    }
+                }
+            }
+            dense.into_iter().map(bend).collect()
+        })
+        .collect()
 }
 
 /// Douglas-Peucker simplification of an open or closed polyline.
@@ -2335,6 +2393,26 @@ mod tests {
         let [left, mid, right] = slice(&a, &b);
         assert!(!left.is_empty() && !mid.is_empty() && !right.is_empty());
         assert!(!offset_contours(&a, 0.25).is_empty());
+        // warp: an arch lifts the middle of a bar and leaves its ends; long edges get split to bend
+        let bar = vec![vec![pos2(0.0, 1.0), pos2(4.0, 1.0), pos2(4.0, 2.0), pos2(0.0, 2.0), pos2(0.0, 1.0)]];
+        let area = (pos2(0.0, 1.0), pos2(4.0, 2.0));
+        let arched = warp(&bar, area, WarpStyle::Arch, 1.0);
+        assert!(arched[0].len() > 20);
+        let top_mid = arched[0].iter().filter(|p| (p.x - 2.0).abs() < 0.05).map(|p| p.y).fold(f32::MAX, f32::min);
+        assert!((top_mid - 0.5).abs() < 0.02, "arch top at {top_mid}");
+        assert!(arched[0].iter().any(|p| p.x == 0.0 && p.y == 1.0));
+        // bulge and wave keep the ends in place too
+        for st in [WarpStyle::Bulge, WarpStyle::Wave] {
+            let out = warp(&bar, area, st, 0.5);
+            assert!(out[0].iter().any(|p| p.x == 0.0 && p.y == 1.0));
+        }
+        // sharp corners: a grown square keeps square corners (its corner reaches the full diagonal)
+        let sq = vec![vec![pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]];
+        let far = |cs: &[Contour]| cs.iter().flatten().map(|p| p.x.max(p.y)).fold(0.0f32, f32::max);
+        let corner = |cs: &[Contour]| cs.iter().flatten().any(|p| (p.x - 1.25).abs() < 1e-3 && (p.y - 1.25).abs() < 1e-3);
+        assert!(corner(&offset_contours_styled(&sq, 0.25, true)));
+        assert!(!corner(&offset_contours_styled(&sq, 0.25, false)));
+        assert!((far(&offset_contours_styled(&sq, 0.25, true)) - 1.25).abs() < 1e-3);
     }
     #[test]
     fn trace_square_mask() {

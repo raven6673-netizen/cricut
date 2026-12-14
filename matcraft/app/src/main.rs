@@ -225,6 +225,9 @@ fn main() -> eframe::Result<()> {
             if let Some(f) = argv.iter().position(|a| a == "--upload").and_then(|i| argv.get(i + 1)) {
                 inner.upload_path(f);
             }
+            if let Some(f) = argv.iter().position(|a| a == "--feature").and_then(|i| argv.get(i + 1)) {
+                inner.demo_feature(f);
+            }
             if std::env::args().any(|a| a == "--compare") {
                 inner.open_compare();
             }

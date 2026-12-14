@@ -6,7 +6,7 @@ canvas, image tracing, path operations, computer fonts, printer, offline data) a
 machine program (see MECHANICS.md). The original wasn't run, so its look isn't compared
 picture-for-picture. The same table is in the app under **Compare** in the left tool bar.
 
-Totals: 34 the same, 14 partly, 9 not yet, 6 only in MatCraft (63 features).
+Totals: 39 the same, 14 partly, 4 not yet, 5 only in MatCraft (62 features).
 
 ## Adding and editing designs
 
@@ -14,9 +14,9 @@ Totals: 34 the same, 14 partly, 9 not yet, 6 only in MatCraft (63 features).
 |---|---|---|---|
 | Basic shapes | Square, circle, triangle, pentagon, hexagon, octagon, star, heart, score line | The same nine, plus diamond, rectangle, rounded square, oval, plus, half circle, shield | Only here |
 | Image and project library | Large online library | None (offline) | Not yet |
-| Monogram maker | Built-in plugin | Not yet | Not yet |
+| Monogram maker | Built-in plugin | Up to three initials, classic or block, circle or square frame; grouped, still retypable | Partly |
 | Save / open projects | Cloud and offline | Files on your computer, pictures included | Partly |
-| Canvas, grid, rulers, zoom | Inches or cm | Inches; scroll moves, Ctrl+scroll zooms, Fit | Partly |
+| Canvas, grid, rulers, zoom | Inches or cm | Inches or cm; full, outline or no grid; snap guides; scroll moves, Ctrl+scroll zooms, Fit | Same |
 | Move, resize, rotate, lock | Corner handles + numbers | Same corner handles + numbers | Same |
 | Select several | Shift-click, box, select all | Shift-click, box, select all; transform together | Same |
 | Cut, copy, paste, duplicate, delete | Edit menu + keys | Edit menu + keys | Same |
@@ -30,11 +30,11 @@ Totals: 34 the same, 14 partly, 9 not yet, 6 only in MatCraft (63 features).
 | Slice | Yes | Yes | Same |
 | Attach / detach | Yes | Yes | Same |
 | Flatten / unflatten | One printed image | Layers become print then cut, attached | Partly |
-| Offset | Rounded or sharp corners | Live preview, rounded corners only | Partly |
+| Offset | Rounded or sharp corners | Live preview, rounded or sharp corners | Same |
 | Contour | Hide/show inner shapes | Same, plus "hide all inner" | Same |
 | Operations | Cut, draw, score, engrave, deboss, wave, perforate, print then cut, guide | Same nine | Same |
-| Colour sync | Panel | Colour per layer only | Partly |
-| Pattern fills, warp | Yes | Not yet | Not yet |
+| Colour sync | Panel | Colour per layer plus a Colour Sync panel (move layers or a whole colour) | Same |
+| Pattern fills, warp | Yes | Warp (arch, bulge, wave) with live preview; no pattern fills | Partly |
 
 ## Home, projects and settings
 
@@ -63,12 +63,12 @@ article itself was behind a bot check and couldn't be read).
 | Feature | Original app | MatCraft | |
 |---|---|---|---|
 | Add and edit text | Type on the canvas | Type on the canvas (double-click text); letters update live | Same |
-| Select part of the text with the mouse | Yes | Not yet (cursor only) | Not yet |
+| Select part of the text with the mouse | Yes | Drag, Shift+arrows, double-click a word, Ctrl+A; type, copy or cut over it | Same |
 | Fonts | Own library + computer fonts | Computer fonts + built-in, searchable | Partly |
 | Bold, italic | Yes | Yes (made thicker/slanted when the font lacks them) | Same |
 | Letter / line spacing, alignment | Yes | Yes | Same |
 | Curve | Yes | Yes | Same |
-| Ungroup | To letters or lines | To letters | Partly |
+| Ungroup | To letters or lines | To letters, or to lines that stay editable text | Same |
 | Writing fonts for pens | Yes | Outline fonts only | Not yet |
 
 ## Images
@@ -79,7 +79,7 @@ article itself was behind a bot check and couldn't be read).
 | Convert pictures to SVG | No separate tool | SVG converter, Save as SVG, export design as SVG | Only here |
 | SVG, DXF | Yes | Yes, at their real size | Same |
 | PNG, JPG, BMP, GIF, WebP | Yes | Yes | Same |
-| Remove background | Eraser + automatic remover | Background colour or darkness, live preview | Partly |
+| Remove background | Eraser + automatic remover | Click to erase (with undo), background colour or darkness, live preview; no automatic photo remover | Partly |
 | Cut image (trace) | Yes | Yes, with smoothing | Same |
 | Print then cut image | Yes | Yes, cut line around the picture | Same |
 
@@ -89,15 +89,15 @@ article itself was behind a bot check and couldn't be read).
 |---|---|---|---|
 | Mats by colour | Yes | Yes; attached layers stay together | Same |
 | Mat sizes, mirror | Yes | No mat, 12x12, 12x24, card mat; page sizes; mirror | Same |
-| Move pieces on a mat by hand | Yes | Automatic layout only | Not yet |
+| Move pieces on a mat by hand | Yes | Drag on the mat preview, cuts where placed; reset; not between mats | Partly |
 | Materials | Hundreds, downloaded, plus custom | 17 (4 for engraving) plus your own, estimated | Partly |
 | Print then cut | Prints with sensor marks, cuts | Print mat saved as SVG; marks shown, not printed; cutting not yet | Partly |
 | Save mats as files | No | SVG per mat | Only here |
 | Bluetooth to 00:06:66:8D:2B:FE | Through its helper | Straight from the app (Linux) | Same |
 | Message format, service commands | Yes | Same, decoded | Same |
-| Encrypted session | Automatic | Request only; key pasted in | Partly |
+| Encrypted session | Automatic | Automatic once the key is derived from your Design Space profile (Settings, Encryption, Import) | Partly |
 | USB | Yes | Found automatically by USB id; tested on the real machine | Same |
-| Actually cutting a design | Yes | Not yet | Not yet |
+| Actually cutting a design | Yes | Cuts and draws each mat, several tools, Stop, mat load/unload | Same |
 | Firmware, calibration | Yes | No (so no bricking "updates" either) | Not yet |
 | Activation / deactivation lock | Serial checked against a disabled list in the software | None: works with any machine on the link | Only here |
 | Project tabs | Yes | One project at a time | Not yet |
