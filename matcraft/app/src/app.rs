@@ -744,10 +744,10 @@ struct MachineSettings {
     /// (read at connect), so the count stays in the firmware's stable range. 0 means "don't cut".
     #[serde(default = "default_grams")]
     pressure_grams: u16,
-    /// Fixed margin added to every cut coordinate, in inches, so MatCraft places designs like Design
+    /// Fixed margin added to every cut coordinate, in inches, so Kerf places designs like Design
     /// Space does. DS insets a design snapped to the canvas origin by 0.25 in on both axes: a captured
     /// DS job of a 1 in square at the canvas corner cut at mat (0.25,0.25)..(1.25,1.25). Keeping the
-    /// same hidden margin means a MatCraft coordinate means the same physical spot as the DS one.
+    /// same hidden margin means a Kerf coordinate means the same physical spot as the DS one.
     /// 0 places designs flush to the mat/grid origin.
     #[serde(default = "default_mat_margin")]
     mat_margin_in: f32,
@@ -785,18 +785,31 @@ impl Default for MachineSettings {
 
 pub(crate) fn config_dir() -> std::path::PathBuf {
     if let Ok(x) = std::env::var("XDG_CONFIG_HOME") {
-        return std::path::PathBuf::from(x).join("matcraft");
+        return renamed_dir(std::path::PathBuf::from(x), "kerf", "matcraft");
     }
     if let Ok(a) = std::env::var("APPDATA") {
-        return std::path::PathBuf::from(a).join("matcraft");
+        return renamed_dir(std::path::PathBuf::from(a), "kerf", "matcraft");
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(home).join(".config").join("matcraft")
+    renamed_dir(std::path::PathBuf::from(home).join(".config"), "kerf", "matcraft")
+}
+
+/// `parent/new`, unless only the folder from before the app was renamed (MatCraft to Kerf)
+/// exists: then that one, so settings, projects and fonts carry over without being moved.
+pub(crate) fn renamed_dir(parent: std::path::PathBuf, new: &str, old: &str) -> std::path::PathBuf {
+    let (n, o) = (parent.join(new), parent.join(old));
+    if !n.exists() && o.is_dir() { o } else { n }
+}
+
+/// Project files: `.kerf.json`, and `.matcraft.json` from before the rename.
+pub(crate) const PROJECT_EXT: &str = ".kerf.json";
+pub(crate) fn project_stem(file_name: &str) -> Option<&str> {
+    file_name.strip_suffix(PROJECT_EXT).or_else(|| file_name.strip_suffix(".matcraft.json"))
 }
 
 fn documents_dir() -> std::path::PathBuf {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(home).join("Documents").join("MatCraft")
+    renamed_dir(std::path::PathBuf::from(home).join("Documents"), "Kerf", "MatCraft")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1111,7 +1124,7 @@ impl App {
             text_input: "Hello".into(),
             monogram: ("ABC".into(), 0, 1),
             svg_input: String::new(),
-            project_path: documents_dir().join("project.matcraft.json").display().to_string(),
+            project_path: documents_dir().join("project.kerf.json").display().to_string(),
             status: String::new(),
             project_name: "Untitled project".into(),
             textures: HashMap::new(),
@@ -1274,7 +1287,7 @@ impl App {
         self.last_autosave = now;
         let json = self.project_json();
         if json != self.last_saved_json {
-            let p = documents_dir().join("Autosave.matcraft.json");
+            let p = documents_dir().join("Autosave.kerf.json");
             let _ = std::fs::create_dir_all(documents_dir());
             if std::fs::write(&p, &json).is_ok() {
                 self.last_saved_json = json;
@@ -3243,7 +3256,7 @@ impl App {
             LinkKind::Device => Link::Device { path: self.settings.device_path.clone() },
             LinkKind::Demo => Link::Demo,
         };
-        // key_hex holds the device wrapping key (Kwrap): when present, MatCraft runs the C7
+        // key_hex holds the device wrapping key (Kwrap): when present, Kerf runs the C7
         // New-AES handshake and unwraps the per-session wire key the machine delivers.
         let kwrap = machine::parse_key(&self.settings.key_hex);
         if !self.settings.key_hex.trim().is_empty() && kwrap.is_none() {
@@ -4226,13 +4239,11 @@ impl App {
                 let mut right_start = full.right();
                 ui.horizontal_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
-                    ui.painter().rect_filled(r, 9.0, ACCENT);
-                    ui.painter().line_segment([r.center() + vec2(-7.0, 6.0), r.center() + vec2(7.0, -6.0)], Stroke::new(2.6, Color32::WHITE));
-                    ui.painter().circle_filled(r.center() + vec2(-7.0, 6.0), 2.4, Color32::WHITE);
+                    draw_logo(ui.painter(), r);
                     ui.add_space(2.0);
                     ui.vertical(|ui| {
                         ui.add_space(1.0);
-                        ui.label(RichText::new("MatCraft").color(Color32::WHITE).size(16.5).strong());
+                        ui.label(RichText::new("Kerf").color(Color32::WHITE).size(16.5).strong());
                         ui.add(
                             egui::TextEdit::singleline(&mut self.project_name)
                                 .desired_width(170.0)
@@ -4279,7 +4290,7 @@ impl App {
                             }
                         }
                         ui.add_space(8.0);
-                        if header_button(ui, "Help").on_hover_text("Open the MatCraft user guide").clicked() {
+                        if header_button(ui, "Help").on_hover_text("Open the Kerf user guide").clicked() {
                             self.status = open_user_guide();
                         }
                         if header_button(ui, "Settings").clicked() {
@@ -4614,7 +4625,7 @@ impl App {
                             }
                         }
                         if secondary_button(ui, "Browse...").on_hover_text("Pick the project file").clicked() {
-                            if let Some(p) = rfd::FileDialog::new().add_filter("MatCraft project", &["json"]).set_title("Project file").pick_file() {
+                            if let Some(p) = rfd::FileDialog::new().add_filter("Kerf project", &["json"]).set_title("Project file").pick_file() {
                                 self.project_path = p.display().to_string();
                             }
                         }
@@ -5060,7 +5071,7 @@ impl App {
                         if f.is_empty() || "built-in ubuntu light".contains(&f) {
                             list.push(String::new());
                         }
-                        // the fonts that ship with MatCraft and ones loaded from files (pen fonts first)
+                        // the fonts that ship with Kerf and ones loaded from files (pen fonts first)
                         list.extend(fonts::extra_names().into_iter().filter(|n| f.is_empty() || n.to_lowercase().contains(&f) || (f.contains("pen") && fonts::is_single_line(n))));
                         if let Some(fams) = fonts::families() {
                             list.extend(fams.iter().filter(|n| f.is_empty() || n.to_lowercase().contains(&f)).cloned());
@@ -6724,7 +6735,7 @@ impl App {
         self.active_tab = self.tabs.len() - 1;
         self.project_name = "Untitled project".into();
         self.project_type = ProjectType::Blank;
-        self.project_path = documents_dir().join("project.matcraft.json").display().to_string();
+        self.project_path = documents_dir().join("project.kerf.json").display().to_string();
         self.zoom = 1.0;
         self.pan = vec2(RULER + 36.0, RULER + 28.0);
         self.screen = Screen::Design;
@@ -7566,7 +7577,7 @@ impl App {
                                     mac: self.settings.mac.clone(),
                                 }).is_ok();
                                 if !self.pairing {
-                                    self.pairing_result = Some("Restart MatCraft to try pairing again.".into());
+                                    self.pairing_result = Some("Restart Kerf to try pairing again.".into());
                                 }
                             }
                             if let Some(message) = &self.pairing_result {
@@ -7616,7 +7627,7 @@ impl App {
                 }
                 ui.collapsing("Encryption", |ui| {
                     ui.label(
-                        RichText::new("The machine encrypts its messages (AES-256). MatCraft runs the New-AES handshake and unwraps a fresh session key automatically on each connect, using this machine's device wrapping key. Import it from Design Space below, or paste it as 64 hex characters. Leave it empty to talk unencrypted.")
+                        RichText::new("The machine encrypts its messages (AES-256). Kerf runs the New-AES handshake and unwraps a fresh session key automatically on each connect, using this machine's device wrapping key. Import it from Design Space below, or paste it as 64 hex characters. Leave it empty to talk unencrypted.")
                             .size(12.5)
                             .color(MUTED()),
                     );
@@ -7657,14 +7668,14 @@ impl App {
                     }
                     ui.label(
                         RichText::new(
-                            "The maker's own software keeps a list of serial numbers it has switched off (for example after a warranty swap) and refuses those machines. That check lives in the software on the computer, not in the machine. MatCraft has no such list: it talks to whatever machine is on the link, so a machine the maker marked off still works here.",
+                            "The maker's own software keeps a list of serial numbers it has switched off (for example after a warranty swap) and refuses those machines. That check lives in the software on the computer, not in the machine. Kerf has no such list: it talks to whatever machine is on the link, so a machine the maker marked off still works here.",
                         )
                         .size(12.0)
                         .color(MUTED()),
                     );
                     ui.label(
                         RichText::new(
-                            "MatCraft never pretends to be another machine. Using someone else's serial number would stop their machine working, so it isn't offered.",
+                            "Kerf never pretends to be another machine. Using someone else's serial number would stop their machine working, so it isn't offered.",
                         )
                         .size(11.5)
                         .italics()
@@ -7920,4 +7931,26 @@ fn open_user_guide() -> String {
         Ok(_) => "Opened the user guide in your web browser.".into(),
         Err(e) => format!("Couldn't open the user guide: {e}"),
     }
+}
+
+/// The Kerf logo in `r` (a square): a green tile with a white K whose arms stand a blade's width
+/// off the stem, and the blade's path through that slit (the kerf). Same shape as assets/kerf.png.
+pub(crate) fn draw_logo(p: &egui::Painter, r: Rect) {
+    let s = r.width() / 1024.0;
+    let at = |x: f32, y: f32| pos2(r.left() + x * s, r.top() + y * s);
+    let tile = Rect::from_min_max(at(56.0, 56.0), at(968.0, 968.0));
+    p.rect_filled(tile, 210.0 * s, ACCENT);
+    let white = Color32::WHITE;
+    p.rect_filled(Rect::from_min_max(at(286.0, 250.0), at(412.0, 774.0)), 18.0 * s, white);
+    // the chevron as two convex halves
+    p.add(Shape::convex_polygon(vec![at(470.0, 512.0), at(604.0, 250.0), at(748.0, 250.0), at(612.0, 512.0)], white, Stroke::NONE));
+    p.add(Shape::convex_polygon(vec![at(470.0, 512.0), at(612.0, 512.0), at(748.0, 774.0), at(604.0, 774.0)], white, Stroke::NONE));
+    p.line_segment([at(441.0, 200.0), at(441.0, 824.0)], Stroke::new((10.0 * s).max(1.0), Color32::from_rgb(0xc8, 0xf5, 0xe1)));
+}
+
+/// The window and taskbar icon.
+pub(crate) fn window_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(include_bytes!("../assets/kerf-256.png")).ok()?.into_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData { rgba: img.into_raw(), width, height })
 }

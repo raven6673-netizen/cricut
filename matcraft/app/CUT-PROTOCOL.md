@@ -1,6 +1,6 @@
 # Cricut Maker / Athena cut-streaming report
 
-Athena sends cut geometry through shared draw commands. **`0x43` sends a batch of XY vectors and `0x42` sends one vector.** The vector type distinguishes travel from cutting. `0xF1` Move 4D has a separate builder and call path. The most consequential framing detail for MatCraft is that **the original encrypts the two-byte inner length along with the command body**.
+Athena sends cut geometry through shared draw commands. **`0x43` sends a batch of XY vectors and `0x42` sends one vector.** The vector type distinguishes travel from cutting. `0xF1` Move 4D has a separate builder and call path. The most consequential framing detail for Kerf is that **the original encrypts the two-byte inner length along with the command body**.
 
 This report uses static Ghidra exports and targeted PE inspection. Addresses are virtual addresses in `CricutDevice.exe`. **Confirmed** means the implementation or data is visible in the artifact. **Likely** means the code supports the interpretation and a caller, model condition, or firmware behavior remains unresolved. No hardware was accessed.
 
@@ -49,7 +49,7 @@ The offsets below start at the opcode and exclude framing.
 - **Confirmed — outgoing encryption covers a framed command.** The Athena frame builder `0x48f050`, reached through `0x4528b0`, prefixes the command body with its big-endian two-byte length. `0x47a0e0` passes that serialized buffer to the AES wrapper when a session key is installed, except for explicit bypasses including New AES, Reset AES, Send Zeros, and opcodes `45`, `46`, and `47`. Thus `21`, `42`, `43`, and `22` take the encrypted path with an active session. `0x48de60` pads the **inner frame** to `16 × (floor(inner_len / 16) + 1)`, puts the modulo-256 sum in the final byte, encrypts using AES-256 ECB, and adds an outer big-endian length with bit 15 set. The plain New AES request starts `00 31 C7`, followed by its slot byte and 47 random bytes. `0x48f050`, `0x4528b0`, `0x47a0e0`, `0x48de60`, `0x48d090`, `0x5cfbb0`, `0x4f9230`.
 - **Confirmed — incoming framing.** The framed reader takes the lower 15 bits of the outer length and rejects bodies over 512 bytes. The eligible encrypted-reply branch decrypts, conditionally verifies the sum, then swaps the first two decrypted bytes if the first is nonzero. Command-specific parsing follows. ACK-style draw replies put the status byte before the echoed opcode. `0x50f540`, `0x4526d0`, `0x50ee00`.
 
-In [MatCraft’s `machine.rs`](/home/igpx12/Documents/Cricut%20Anything/app/src/machine.rs:130), `frame_encrypted` copies its argument directly into the AES buffer. For parity with the Athena send path, that argument must be the **complete inner frame**, for example `frame_plain(&body)`. Passing the opcode and fields alone produces different ciphertext and, for some lengths, a different outer length.
+In [Kerf’s `machine.rs`](/home/igpx12/Documents/Cricut%20Anything/app/src/machine.rs:130), `frame_encrypted` copies its argument directly into the AES buffer. For parity with the Athena send path, that argument must be the **complete inner frame**, for example `frame_plain(&body)`. Passing the opcode and fields alone produces different ciphertext and, for some lengths, a different outer length.
 
 ## 4. Mat load, Go, completion, and abort
 

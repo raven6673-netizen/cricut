@@ -192,7 +192,7 @@ impl App {
         self.zoom = 1.0;
         self.pan = vec2(RULER + 36.0, RULER + 28.0);
         self.mat_index = 0;
-        self.project_path = documents_dir().join(format!("{}.matcraft.json", safe_name(&self.project_name))).display().to_string();
+        self.project_path = documents_dir().join(format!("{}{PROJECT_EXT}", safe_name(&self.project_name))).display().to_string();
         // a material that suits the project
         let want = match kind {
             ProjectType::Engrave => "Aluminum sheet (engrave)",
@@ -256,7 +256,7 @@ impl App {
             Ok(f) => (f.items, f.project_type, f.design_area, f.name),
             Err(_) => {
                 let items: Vec<Item> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-                let name = path.file_stem().map(|s| s.to_string_lossy().replace(".matcraft", "")).unwrap_or_default();
+                let name = path.file_name().map(|s| s.to_string_lossy()).map(|s| project_stem(&s).map(str::to_string).unwrap_or_else(|| s.trim_end_matches(".json").to_string())).unwrap_or_default();
                 (items, ProjectType::Blank, None, name)
             }
         };
@@ -290,9 +290,9 @@ impl App {
             for e in rd.flatten() {
                 let path = e.path();
                 let fname = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                if !fname.ends_with(".matcraft.json") {
+                let Some(stem) = project_stem(&fname).map(str::to_string) else {
                     continue;
-                }
+                };
                 let modified = e.metadata().ok().and_then(|m| m.modified().ok());
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
                 let (items, kind, name) = match serde_json::from_str::<projects::ProjectFile>(&text) {
@@ -300,7 +300,7 @@ impl App {
                     Err(_) => (
                         serde_json::from_str::<Vec<Item>>(&text).unwrap_or_default(),
                         ProjectType::Blank,
-                        fname.trim_end_matches(".matcraft.json").to_string(),
+                        stem,
                     ),
                 };
                 list.push(SavedProject { path, name, modified, kind, items });
@@ -657,7 +657,7 @@ impl App {
                 return;
             }
             ui.label(RichText::new("What do you want to make?").size(22.0).strong().color(INK()));
-            ui.label(RichText::new("Choose a project type and MatCraft sets the size, material and tools for you.").size(13.0).color(MUTED()));
+            ui.label(RichText::new("Choose a project type and Kerf sets the size, material and tools for you.").size(13.0).color(MUTED()));
             ui.add_space(16.0);
 
             let kinds: Vec<ProjectType> = ProjectType::ALL.into_iter().filter(|t| *t != ProjectType::Blank).collect();
@@ -824,7 +824,7 @@ impl App {
                         self.open_new_project(None);
                     }
                     if secondary_button(ui, "Open a file...").clicked() {
-                        if let Some(p) = rfd::FileDialog::new().add_filter("MatCraft project", &["json"]).set_title("Open project").pick_file() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Kerf project", &["json"]).set_title("Open project").pick_file() {
                             open_path = Some(p);
                         }
                     }
@@ -1181,36 +1181,17 @@ fn project_tile(ui: &mut Ui, sp: &SavedProject) -> egui::Response {
 
 // ---------------------------------------------------------------- home iteration helpers
 
-/// The MatCraft wordmark: a small "cutting mat" glyph with a blade stroke, then "Mat" + "Craft". A
+/// The Kerf wordmark: the logo tile, then "Kerf". A
 /// restrained, branded line — never a giant marketing hero. `pos` is its left-centre; `h` the mark
 /// height. Returns the total width drawn.
 fn draw_wordmark(p: &egui::Painter, pos: Pos2, h: f32) -> f32 {
     let mark = Rect::from_min_size(pos2(pos.x, pos.y - h / 2.0), vec2(h, h));
-    let rad = h * 0.26;
-    p.rect_filled(mark, rad, ACCENT_SOFT());
-    p.rect_stroke(mark, rad, Stroke::new(1.6, ACCENT), StrokeKind::Inside);
-    // faint mat grid
-    let grid = ACCENT.gamma_multiply(0.32);
-    for k in 1..3 {
-        let t = k as f32 / 3.0;
-        p.line_segment([pos2(mark.left() + mark.width() * t, mark.top() + 4.0), pos2(mark.left() + mark.width() * t, mark.bottom() - 4.0)], Stroke::new(0.8, grid));
-        p.line_segment([pos2(mark.left() + 4.0, mark.top() + mark.height() * t), pos2(mark.right() - 4.0, mark.top() + mark.height() * t)], Stroke::new(0.8, grid));
-    }
-    // a blade cut across the mat
-    let a = mark.left_bottom() + vec2(mark.width() * 0.24, -mark.height() * 0.20);
-    let b = mark.right_top() + vec2(-mark.width() * 0.16, mark.height() * 0.26);
-    p.line_segment([a, b], Stroke::new(2.2, ACCENT_DARK()));
-    let dir = (b - a).normalized();
-    let perp = vec2(-dir.y, dir.x);
-    p.add(Shape::convex_polygon(vec![b, b - dir * 6.0 + perp * 3.0, b - dir * 6.0 - perp * 3.0], ACCENT_DARK(), Stroke::NONE));
-    // wordmark text
-    let font = FontId::proportional(h * 0.74);
-    let g1 = p.layout_no_wrap("Mat".to_string(), font.clone(), INK());
-    let g2 = p.layout_no_wrap("Craft".to_string(), font, ACCENT_DARK());
+    draw_logo(p, mark.expand(h * 0.06));
+    let font = FontId::proportional(h * 0.8);
+    let g = p.layout_no_wrap("Kerf".to_string(), font, INK());
     let tx = mark.right() + h * 0.34;
-    p.galley(pos2(tx, pos.y - g1.size().y / 2.0), g1.clone(), INK());
-    p.galley(pos2(tx + g1.size().x, pos.y - g2.size().y / 2.0), g2.clone(), ACCENT_DARK());
-    (tx + g1.size().x + g2.size().x) - pos.x
+    p.galley(pos2(tx, pos.y - g.size().y / 2.0), g.clone(), INK());
+    (tx + g.size().x) - pos.x
 }
 
 /// A shortened copy of `s` with an ellipsis if it is longer than `max` characters.

@@ -153,7 +153,7 @@ def main():
     md = SRC.read_text(encoding="utf-8").splitlines()
     body = convert(md)
     page = ("<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-            "<title>MatCraft User Guide</title><style>" + CSS + "</style></head>\n"
+            "<title>Kerf User Guide</title><style>" + CSS + "</style></head>\n"
             "<body><main>\n" + body + "\n</main></body></html>\n")
     OUT.write_text(page, encoding="utf-8")
     print(f"wrote {OUT.name}: {len(page)} bytes")

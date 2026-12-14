@@ -1437,6 +1437,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "kerf"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "base64",
+ "eframe",
+ "egui",
+ "epaint_default_fonts",
+ "fontdb",
+ "geo",
+ "image",
+ "libc",
+ "rfd",
+ "serde",
+ "serde_json",
+ "serialport",
+ "sha2",
+ "ttf-parser",
+ "ureq",
+]
+
+[[package]]
 name = "khronos_api"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1540,28 +1562,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "matcraft"
-version = "0.1.0"
-dependencies = [
- "aes",
- "base64",
- "eframe",
- "egui",
- "epaint_default_fonts",
- "fontdb",
- "geo",
- "image",
- "libc",
- "rfd",
- "serde",
- "serde_json",
- "serialport",
- "sha2",
- "ttf-parser",
- "ureq",
 ]
 
 [[package]]

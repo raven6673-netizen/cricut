@@ -1,4 +1,4 @@
-# Download the font library MatCraft ships with: the Google Fonts collection (ofl, apache and ufl
+# Download the font library Kerf ships with: the Google Fonts collection (ofl, apache and ufl
 # folders; every family keeps its licence file). About 1 GB; only the fonts, no history.
 # Run from this folder:  powershell -ExecutionPolicy Bypass -File fetch-fonts.ps1
 $ErrorActionPreference = "Stop"

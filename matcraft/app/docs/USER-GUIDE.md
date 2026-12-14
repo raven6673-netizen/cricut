@@ -1,12 +1,14 @@
-# MatCraft User Guide
+# Kerf User Guide
 
-MatCraft is a desktop app for designing projects and cutting, drawing, scoring and engraving them on a Cricut Maker. It runs on your own computer, needs no account and works without an internet connection. Your designs are saved as files on your computer.
+<img src="images/kerf-logo.png" alt="Kerf logo" width="96">
+
+Kerf is a desktop app for designing projects and cutting, drawing, scoring and engraving them on a Cricut Maker. It runs on your own computer, needs no account and works without an internet connection. Your designs are saved as files on your computer.
 
 This guide covers every part of the app, with step-by-step tutorials. If you are new, read **[Getting started](#1-getting-started)** and **[A tour of the window](#2-a-tour-of-the-window)**, then do **[Tutorial 1](#tutorial-1-your-first-cut-a-vinyl-name-decal)**.
 
-This guide is installed with the app: click **Help** at the top right of the MatCraft window to open it in your web browser.
+This guide is installed with the app: click **Help** at the top right of the Kerf window to open it in your web browser.
 
-![The MatCraft design screen](images/canvas.png)
+![The Kerf design screen](images/canvas.png)
 
 ---
 
@@ -40,33 +42,35 @@ This guide is installed with the app: click **Help** at the top right of the Mat
 ### What you need
 
 - A Cricut Maker (the original Maker, Maker 3 or Maker 5), with its power cable and its USB cable.
-- A Windows PC, or a Linux PC (MatCraft is tested on Bazzite).
-- Design Space installed and signed in **once** on the same computer. MatCraft never uses Design Space to cut, but the Maker only accepts encrypted commands, and MatCraft reads the key it needs from the Design Space profile on your computer. You do this once (see [Connecting your machine](#13-connecting-your-machine)).
+- A Windows PC, or a Linux PC (Kerf is tested on Bazzite).
+- Design Space installed and signed in **once** on the same computer. Kerf never uses Design Space to cut, but the Maker only accepts encrypted commands, and Kerf reads the key it needs from the Design Space profile on your computer. You do this once (see [Connecting your machine](#13-connecting-your-machine)).
 
 ### Installing on Windows
 
-1. Get the MatCraft source folder and open PowerShell in `matcraft\app`.
+1. Get the Kerf source folder and open PowerShell in `matcraft\app`.
 2. Download the font library (about 2,100 font families, 2.3 GB; you only need to do this once):
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\fetch-fonts.ps1
    ```
 
-3. Close MatCraft if it is running, then build and install it:
+3. Close Kerf if it is running, then build and install it:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install-windows.ps1
    ```
 
-MatCraft is installed to `%LOCALAPPDATA%\Programs\MatCraft`, with its fonts in a `fonts` folder beside it. Run the same install command again to update.
+Kerf is installed to `%LOCALAPPDATA%\Programs\Kerf`, with its fonts in a `fonts` folder beside it, and a **Kerf** shortcut with the Kerf logo is put on your desktop and in the Start menu. Run the same install command again to update.
 
-### Where MatCraft keeps things
+> **Used Kerf when it was called MatCraft?** Nothing is lost. Kerf keeps using your old `Documents\MatCraft` and `%APPDATA%\matcraft` folders while no `Kerf` ones exist, and opens `.matcraft.json` projects; new projects are saved as `.kerf.json`. The installer moves the font library from the old `Programs\MatCraft` folder; you can delete what is left there.
+
+### Where Kerf keeps things
 
 | What | Where |
 |---|---|
-| Your projects ("My Stuff") | `Documents\MatCraft` |
-| Settings, your machine and the machine log | `%APPDATA%\matcraft` (Windows) or `~/.config/matcraft` (Linux) |
-| The program and its fonts | `%LOCALAPPDATA%\Programs\MatCraft` |
+| Your projects ("My Stuff") | `Documents\Kerf` |
+| Settings, your machine and the machine log | `%APPDATA%\kerf` (Windows) or `~/.config/kerf` (Linux) |
+| The program and its fonts | `%LOCALAPPDATA%\Programs\Kerf` |
 
 You can see both folders in **Settings → General** and **Settings → System**.
 
@@ -78,7 +82,7 @@ You can see both folders in **Settings → General** and **Settings → System**
 
 From top to bottom:
 
-- **Header.** The MatCraft name (click the project name under it to rename the project), **Home**, the three steps **Design → Prepare mats → Cut**, a light/dark switch, the machine status (click it to open the Machine panel), **Settings**, **Save**, and **Make it >**, which takes your design to Prepare mats.
+- **Header.** The Kerf name (click the project name under it to rename the project), **Home**, the three steps **Design → Prepare mats → Cut**, a light/dark switch, the machine status (click it to open the Machine panel), **Settings**, **Save**, and **Make it >**, which takes your design to Prepare mats.
 - **Tabs.** Each open project has a tab. **+** opens a new one. See [Tabs](#tabs).
 - **Edit bar.** Undo and redo, the **Edit**, **Align**, **Arrange** and **Flip** menus, **Offset**, **Warp**, the selected layer's operation (Cut, Draw…) and colour, and its **Size**, **Rotate** and **Position**.
 - **Tool bars** appear under the edit bar when they apply: the **Text** bar for text, the **Engrave** bar for engrave layers, the **Print** bar for print then cut layers.
@@ -148,7 +152,7 @@ Type in the search box to find project types:
 
 ### Tabs
 
-You can have several projects open at once. Each has its own tab above the edit bar; click a tab to switch, **+** to open a new one, and **×** to close one. If a project has unsaved changes, MatCraft asks before closing its tab. Opening a project that is already open brings its tab to the front.
+You can have several projects open at once. Each has its own tab above the edit bar; click a tab to switch, **+** to open a new one, and **×** to close one. If a project has unsaved changes, Kerf asks before closing its tab. Opening a project that is already open brings its tab to the front.
 
 ![Three projects open in tabs](images/tabs.png)
 
@@ -200,7 +204,7 @@ When a text layer is selected, the Text bar shows:
 
 - the words;
 - the **font** (see below);
-- **B** (bold) and **I** (italic). If the font has no bold or italic of its own, MatCraft makes one;
+- **B** (bold) and **I** (italic). If the font has no bold or italic of its own, Kerf makes one;
 - **Letter** spacing and **Line** spacing;
 - alignment: **Left**, **Center**, **Right**;
 - **Curve**: bends the text along an arc (positive bends up, negative down);
@@ -220,12 +224,12 @@ Click the font name in the Text bar. The list shows each font's name **written i
 ![The font list](images/font-list.png)
 
 - Type to search. **Up** and **Down** try each font live on your text; **Page Up/Down** jump ten at a time; **Enter** keeps the font; **Esc** goes back to the one you had.
-- MatCraft comes with about 2,100 font families from Google Fonts, all free to use, plus the fonts on your computer.
+- Kerf comes with about 2,100 font families from Google Fonts, all free to use, plus the fonts on your computer.
 - **Load a font file…** adds a TTF or OTF font of your own.
 
 ### Writing fonts for pens
 
-Fonts marked with a **pencil** in the list are writing fonts: each letter is a single line, drawn by a pen rather than cut as an outline. MatCraft includes **ZnikoSL**. Choosing a writing font switches the layer to **Draw** automatically.
+Fonts marked with a **pencil** in the list are writing fonts: each letter is a single line, drawn by a pen rather than cut as an outline. Kerf includes **ZnikoSL**. Choosing a writing font switches the layer to **Draw** automatically.
 
 ![Text in a single-line writing font, set to Draw](images/pen-font.png)
 
@@ -238,7 +242,7 @@ You can load other single-line fonts (SVG-in-OpenType single-line fonts) with **
 Click **Upload** in the left bar. You can bring in:
 
 - **SVG** and **DXF** drawings: they come in as outlines, one layer per colour;
-- **PNG, JPG, BMP, GIF or WebP** pictures: they open the upload window, where MatCraft turns them into cut lines.
+- **PNG, JPG, BMP, GIF or WebP** pictures: they open the upload window, where Kerf turns them into cut lines.
 
 Drop files onto the drawer (or anywhere on the window), click **Choose files…**, or type a file's path (or paste SVG text) and click **Upload this**.
 
@@ -407,7 +411,7 @@ The pattern keeps its size when you resize the layer. It prints exactly as it sh
 
 ![The same patterns on the print then cut page](images/print-mat.png)
 
-> **Note:** MatCraft prepares and saves the print page (Prepare mats → **Save mats as SVG files**, then print it at 100 %). Cutting printed sheets automatically, using the sensor marks, is not finished yet.
+> **Note:** Kerf prepares and saves the print page (Prepare mats → **Save mats as SVG files**, then print it at 100 %). Cutting printed sheets automatically, using the sensor marks, is not finished yet.
 
 ---
 
@@ -431,13 +435,13 @@ Click **Make it >** to prepare your mats.
 
 ![Prepare mats](images/prepare-mats.png)
 
-**The mats** (left). MatCraft makes one mat for each cut colour, and a print then cut page if you have printed layers. Click a mat to see it. The count turns red if something doesn't fit.
+**The mats** (left). Kerf makes one mat for each cut colour, and a print then cut page if you have printed layers. Click a mat to see it. The count turns red if something doesn't fit.
 
 **The mat** (middle). Your pieces are laid out on the mat, leaving a margin. You can:
 
 - **drag a piece** to place it by hand. It is cut exactly where you put it.
 - **move a piece to another mat**: click it (or right-click it) and choose **Move to another mat** → any other mat, or **A new mat**. The piece keeps its colour and goes into the next free spot.
-- **Reset positions** puts every piece back where MatCraft placed it.
+- **Reset positions** puts every piece back where Kerf placed it.
 
 | A piece moved by hand | The star moved onto the heart's mat |
 |---|---|
@@ -462,7 +466,7 @@ Click the machine status in the header (or **Machine** in the left bar) to open 
 
 ### First time: the encryption key
 
-The Maker only accepts encrypted commands. MatCraft reads the key from your Design Space profile:
+The Maker only accepts encrypted commands. Kerf reads the key from your Design Space profile:
 
 1. Make sure Design Space has run and signed in on this computer at least once.
 2. In the Machine panel, open **Encryption** and click **Import from Design Space profile**.
@@ -482,7 +486,7 @@ Click **Connect**. The status turns green and shows **Ready for commands**.
 
 ![Connected (here to the demo machine)](images/machine-demo.png)
 
-**Serial number & activation** reads the machine's serial number over USB. MatCraft never pretends to be another machine: using someone else's serial would stop their machine working, so it isn't offered.
+**Serial number & activation** reads the machine's serial number over USB. Kerf never pretends to be another machine: using someone else's serial would stop their machine working, so it isn't offered.
 
 ### Other things in the Machine panel
 
@@ -491,7 +495,7 @@ Click **Connect**. The status turns green and shows **Ready for commands**.
 - **Commands**: maintenance commands such as **Home the blade turn** and **Wake / flush**.
 - The **log** at the bottom shows every message to and from the machine. It is also saved to `machine-log.txt` in the settings folder, which helps if something goes wrong.
 
-Tick **Autoconnect** in Settings → Machines to connect when MatCraft starts.
+Tick **Autoconnect** in Settings → Machines to connect when Kerf starts.
 
 ---
 
@@ -506,7 +510,7 @@ Tick **Autoconnect** in Settings → Machines to connect when MatCraft starts.
 
 While it cuts, keep the machine powered and don't move the mat. **Stop cutting** stops it.
 
-If the design uses more than one tool (for example **Draw** and **Cut**), each is done in its own pass. Between passes MatCraft tells you which tool to load; change it and press **Continue**.
+If the design uses more than one tool (for example **Draw** and **Cut**), each is done in its own pass. Between passes Kerf tells you which tool to load; change it and press **Continue**.
 
 When it's finished, click **Done** to unload the mat. If you have more mats, click the next one in the list on the left and repeat from step 2.
 
@@ -517,7 +521,7 @@ When it's finished, click **Done** to unload the mat. If you have more mats, cli
 ## 15. Saving, opening and exporting
 
 - **Save** (header) saves the project to My Stuff, or back where you opened it from.
-- MatCraft also **autosaves** every minute to My Stuff (Settings → General).
+- Kerf also **autosaves** every minute to My Stuff (Settings → General).
 - The **Projects** drawer has **Save**, **Open**, **Browse…** and **Export design as SVG…** (one SVG with every visible layer, in millimetres).
 - Projects are saved as `.matcraft.json` files, pictures and patterns included. Open them from My Stuff or **Open a file…**.
 
@@ -545,7 +549,7 @@ When it's finished, click **Done** to unload the mat. If you have more mats, cli
 
 **Load Type**: the default mat for each model (none for Smart Materials on newer models, 12 × 12 in, 12 × 24 in, or the card mat) and the **Print then cut page size** (Letter, A4, Legal, Tabloid or A3), with its printable area.
 
-**System**: your computer, the number of fonts found, the settings folder, and the third-party parts MatCraft is built with.
+**System**: your computer, the number of fonts found, the settings folder, and the third-party parts Kerf is built with.
 
 ---
 
@@ -575,7 +579,7 @@ A folded A2 card (4.25 × 5.5 in when folded) with a heart cut out of the front,
 5. Add text, for example "Happy Birthday", and choose a **writing font** (marked with a pencil, such as ZnikoSL). The layer switches to **Draw**. Place it on the left half (the inside).
 6. Select everything (**Ctrl+A**) and click **Attach**, so the cut-out, the fold and the message are all made on one mat exactly where you placed them.
 7. **Make it >**. **Load these tools** lists a pen, the scoring wheel and the fine-point blade.
-8. Put the pen in clamp A and click **Go**. MatCraft does each tool in its own pass: between passes it tells you which tool to load. Change it and press **Continue**.
+8. Put the pen in clamp A and click **Go**. Kerf does each tool in its own pass: between passes it tells you which tool to load. Change it and press **Continue**.
 9. **Done**, then fold the card along the score line.
 
 ### Tutorial 3: Trace a logo from a picture
@@ -620,7 +624,7 @@ A folded A2 card (4.25 × 5.5 in when folded) with a heart cut out of the front,
 1. With a project open, click **+** next to its tab to start another.
 2. Open a saved project from **My Stuff**: it opens in a new tab, and your other project stays open.
 3. Switch between tabs at any time. Each keeps its own design, undo history and mat layout.
-4. Close a tab with **×**. If it has unsaved changes, MatCraft asks whether to save first.
+4. Close a tab with **×**. If it has unsaved changes, Kerf asks whether to save first.
 
 ---
 
@@ -669,7 +673,7 @@ Pieces are cut where they show on the mat preview. If you dragged pieces by hand
 In the upload window, lower or raise **how much**, use **Click to erase** for leftover background, and lower **smoothing** for fine details.
 
 **The font list shows "Looking for fonts on this computer…".**
-MatCraft reads its fonts in the background when it starts. It takes about a second (longer the very first time).
+Kerf reads its fonts in the background when it starts. It takes about a second (longer the very first time).
 
 **Something went wrong while cutting.**
 The machine log (Machine panel) shows what was sent and received, and it is saved to `machine-log.txt` in the settings folder (Settings → System shows where).
@@ -680,22 +684,22 @@ The machine log (Machine panel) shows what was sent and received, and it is save
 
 ### Compare
 
-**Compare** in the left bar shows a table of every Design Space feature next to what MatCraft does, marked *Same*, *Partly*, *Not yet* or *Only here*, with a second tab on how the machine is driven.
+**Compare** in the left bar shows a table of every Design Space feature next to what Kerf does, marked *Same*, *Partly*, *Not yet* or *Only here*, with a second tab on how the machine is driven.
 
 ![Compare](images/compare.png)
 
 ### Command-line options
 
-MatCraft accepts a few options, mostly for testing:
+Kerf accepts a few options, mostly for testing:
 
 | Option | What it does |
 |---|---|
 | `--size 1400x900` | Open at a set window size. |
 | `--screenshot file.png` | Draw a few frames, save a picture of the window and quit. |
-| `--feature selftest` | Run the built-in self-test (about 110 checks of the design, mat and file features) and print PASS/FAIL for each. Set `MATCRAFT_SELFTEST_DIR` to choose where its files go. |
+| `--feature selftest` | Run the built-in self-test (about 110 checks of the design, mat and file features) and print PASS/FAIL for each. Set `KERF_SELFTEST_DIR` to choose where its files go. |
 | `--demo` | Connect to the demo machine on start. |
 | `--machine`, `--make`, `--compare`, `--settings N`, `--drawer NAME` | Open that screen. |
 
 ---
 
-*MatCraft is an independent app. It is not made by, or affiliated with, Cricut, Inc. "Cricut", "Maker" and "Design Space" are trademarks of Cricut, Inc., used here only to say which machine and software MatCraft works with.*
+*Kerf is an independent app. It is not made by, or affiliated with, Cricut, Inc. "Cricut", "Maker" and "Design Space" are trademarks of Cricut, Inc., used here only to say which machine and software Kerf works with.*

@@ -1,10 +1,10 @@
 # Cricut Maker / Athena blade engagement
 
-**The cut-pressure setpoint is the final big-endian 16-bit word of SetMachineState `0x30`.** Design Space computes that word in **Z encoder counts** from the requested material pressure and the Maker’s calibration. The ordinary mat-cut setup sends `30 → 31 → 37 → 3E → 3F` **before** BeginDraw `21`. The vector stream then supplies travel and cutting geometry. This is the strongest static explanation for why MatCraft’s `21 → 43 → 22` traced the path without cutting. The firmware’s exact response to an unset pressure word remains unverified. `0x48e6e0`, `0x4ff680`, `0x4f8990`, `0x4f8de0`, `0x4a55e0`.
+**The cut-pressure setpoint is the final big-endian 16-bit word of SetMachineState `0x30`.** Design Space computes that word in **Z encoder counts** from the requested material pressure and the Maker’s calibration. The ordinary mat-cut setup sends `30 → 31 → 37 → 3E → 3F` **before** BeginDraw `21`. The vector stream then supplies travel and cutting geometry. This is the strongest static explanation for why Kerf’s `21 → 43 → 22` traced the path without cutting. The firmware’s exact response to an unset pressure word remains unverified. `0x48e6e0`, `0x4ff680`, `0x4f8990`, `0x4f8de0`, `0x4a55e0`.
 
 ## Setup bytes and blade defaults
 
-The layouts below are command bodies. A plain MatCraft frame prepends the two-byte big-endian body length. The blade example uses `DRAG_KNIFE_TT = 2`, the standard passive drag-blade case, and a 12 × 12-inch work area. The executable’s `PBToolType` descriptor identifies tool `2` at PE file offset `0x572011`. [MatCraft framing](</home/igpx12/Documents/Cricut Anything/app/src/machine.rs:122>)
+The layouts below are command bodies. A plain Kerf frame prepends the two-byte big-endian body length. The blade example uses `DRAG_KNIFE_TT = 2`, the standard passive drag-blade case, and a 12 × 12-inch work area. The executable’s `PBToolType` descriptor identifies tool `2` at PE file offset `0x572011`. [Kerf framing](</home/igpx12/Documents/Cricut Anything/app/src/machine.rs:122>)
 
 | Command | Exact body layout | Field meanings and evidence |
 |---|---|---|

@@ -11,8 +11,8 @@ struct Db {
 
 static DB: OnceLock<Db> = OnceLock::new();
 
-/// Fonts that don't come from the computer: the single-line font that ships with MatCraft, plus
-/// font files the user loaded (kept in Documents/MatCraft/Fonts so they come back next time).
+/// Fonts that don't come from the computer: the single-line font that ships with Kerf, plus
+/// font files the user loaded (kept in Documents/Kerf/Fonts so they come back next time).
 struct Extra {
     name: String,
     data: Arc<(Vec<u8>, u32)>,
@@ -58,7 +58,7 @@ fn extras() -> &'static Mutex<Vec<Extra>> {
 /// Where loaded font files are kept.
 pub fn user_font_dir() -> std::path::PathBuf {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
-    std::path::PathBuf::from(home).join("Documents").join("MatCraft").join("Fonts")
+    crate::app::renamed_dir(std::path::PathBuf::from(home).join("Documents"), "Kerf", "MatCraft").join("Fonts")
 }
 
 fn read_extra(path: &std::path::Path) -> Option<Extra> {
@@ -82,7 +82,7 @@ fn read_extra(path: &std::path::Path) -> Option<Extra> {
 /// Add a font file the user picked: copied into the fonts folder so it's there next time.
 /// Returns the name it appears under in the font list.
 pub fn add_user_font(path: &std::path::Path) -> Result<String, String> {
-    let e = read_extra(path).ok_or("That isn't a font file MatCraft can read (TTF or OTF).")?;
+    let e = read_extra(path).ok_or("That isn't a font file Kerf can read (TTF or OTF).")?;
     let dir = user_font_dir();
     std::fs::create_dir_all(&dir).map_err(|err| format!("Couldn't make the fonts folder: {err}"))?;
     if let Some(fname) = path.file_name() {
@@ -119,7 +119,7 @@ pub fn start_loading() {
         DB.get_or_init(|| {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
-            // the font library that ships with MatCraft (Google Fonts, each family with its licence)
+            // the font library that ships with Kerf (Google Fonts, each family with its licence)
             if let Some(dir) = library_dir() {
                 db.load_fonts_dir(dir);
             }
