@@ -250,6 +250,9 @@ pub struct Item {
     /// How an Engrave layer is engraved.
     #[serde(default)]
     pub engrave: EngraveOpts,
+    /// A print layer's pattern fill (drawn into `image_png`).
+    #[serde(default)]
+    pub pattern: Option<crate::pattern::PatternFill>,
     #[serde(skip)]
     pub uid: u64,
 }
@@ -343,6 +346,7 @@ impl Item {
             img_rect: [0.0, 0.0, 1.0, 1.0],
             img_flip: [false, false],
             engrave: EngraveOpts::default(),
+            pattern: None,
             uid: new_uid(),
         }
     }
@@ -974,6 +978,8 @@ pub struct App {
     custom_draft: crate::materials::CustomMaterial,
     engrave_cache: HashMap<u64, (String, Vec<Contour>)>,
     pic_cache: HashMap<u64, Pixels>,
+    /// What each pattern-filled layer's picture was drawn from, so it's redrawn only on a change.
+    pattern_sig: HashMap<u64, String>,
     snap_guides: Vec<(bool, f32)>,
     last_autosave: f64,
     last_saved_json: String,
@@ -1146,6 +1152,7 @@ impl App {
             custom_draft: crate::materials::CustomMaterial { name: "My material".into(), tool: crate::materials::Tool::FineBlade, pressure: 4, passes: 1 },
             engrave_cache: HashMap::new(),
             pic_cache: HashMap::new(),
+            pattern_sig: HashMap::new(),
             snap_guides: Vec::new(),
             last_autosave: 0.0,
             last_saved_json: String::new(),
@@ -1352,6 +1359,25 @@ impl App {
                 self.select_index(2);
             }
             "selftest" => self.run_selftest(),
+            "patterns" | "pattern-mat" => {
+                use crate::pattern::{PatternFill, PatternKind};
+                self.items.clear();
+                let shapes = [ShapeKind::Heart, ShapeKind::Star, ShapeKind::Circle, ShapeKind::Square, ShapeKind::Hexagon, ShapeKind::Diamond, ShapeKind::RoundedSquare, ShapeKind::Octagon, ShapeKind::Pentagon, ShapeKind::Oval];
+                let kinds = [PatternKind::Hearts, PatternKind::Stars, PatternKind::PolkaDots, PatternKind::Gingham, PatternKind::Chevron, PatternKind::Diamonds, PatternKind::Plaid, PatternKind::Stripes, PatternKind::Waves, PatternKind::Checks];
+                let colours = [[0xe8, 0x4a, 0x6f], [0xf2, 0xa9, 0x00], [0x1f, 0x6f, 0xd1], [0xd1, 0x1f, 0x3a], [0x2a, 0x9d, 0x5c], [0x6b, 0x3f, 0xa0], [0x1d, 0x4e, 0x89], [0x00, 0x8b, 0x8b], [0x23, 0x7a, 0xd6], [0x33, 0x33, 0x33]];
+                for (n, ((shape, kind), fg)) in shapes.iter().zip(kinds).zip(colours).enumerate() {
+                    let (x, y) = ((n % 5) as f32 * 2.3 + 0.5, (n / 5) as f32 * 2.5 + 0.6);
+                    let mut it = Item::new(kind.label(), shape.unit_contours(), pos2(x, y), vec2(2.0, 2.0), Color32::from_rgb(fg[0], fg[1], fg[2]));
+                    it.op = Operation::Print;
+                    it.pattern = Some(PatternFill { kind, fg, bg: [0xff, 0xf7, 0xee], scale: 0.45, angle: if kind == PatternKind::Stripes { 45.0 } else { 0.0 }, picture: None });
+                    self.items.push(it);
+                }
+                self.selection = vec![0];
+                if which == "pattern-mat" {
+                    self.ensure_patterns(false);
+                    self.open_make();
+                }
+            }
             "home-search" => {
                 self.screen = Screen::Home;
                 self.home_search = "card".into();
@@ -2094,6 +2120,37 @@ impl App {
     fn mat_size(&self) -> Vec2 {
         // Settings > Load Type (12 x 12 and 12 x 24 are MAT_SIZES)
         self.prefs.load.size()
+    }
+
+    /// Draw pattern fills into their layers' printed pictures when a layer's pattern, size or
+    /// shape changed. While the mouse is held (resizing) a quick rough version is drawn; the full
+    /// one follows on release. A pattern on a layer that isn't Print isn't drawn.
+    fn ensure_patterns(&mut self, dragging: bool) {
+        let live: HashSet<u64> = self.items.iter().map(|i| i.uid).collect();
+        self.pattern_sig.retain(|k, _| live.contains(k));
+        for it in &mut self.items {
+            let Some(p) = it.pattern.as_ref() else { continue };
+            if it.op != Operation::Print {
+                if self.pattern_sig.remove(&it.uid).is_some() || it.image_png.is_some() {
+                    it.image_png = None;
+                    self.textures.remove(&it.uid);
+                }
+                continue;
+            }
+            let shape_sum: f32 = it.unit.iter().flatten().map(|q| q.x * 1.3 + q.y * 0.7).sum();
+            let sig = format!("{:?}|{:?}|{}|{}|{:?}", p, it.size, it.unit.len(), shape_sum, it.hidden);
+            let have = self.pattern_sig.get(&it.uid);
+            if it.image_png.is_some() && (have == Some(&sig) || (dragging && have.is_some_and(|h| h.starts_with(&sig)))) {
+                continue;
+            }
+            let unit: Vec<Contour> = it.unit.iter().enumerate().filter(|(k, _)| !it.hidden.get(*k).copied().unwrap_or(false)).map(|(_, c)| c.clone()).collect();
+            let (w, h, rgba) = crate::pattern::render(p, &unit, it.size, if dragging { 30.0 } else { 150.0 });
+            it.image_png = Some(imaging::b64_encode(&imaging::encode_png(w, h, &rgba)));
+            it.img_rect = [0.0, 0.0, 1.0, 1.0];
+            it.img_flip = [false, false];
+            self.textures.remove(&it.uid);
+            self.pattern_sig.insert(it.uid, if dragging { format!("{sig}|rough") } else { sig });
+        }
     }
 
     fn ensure_textures(&mut self, ctx: &egui::Context) {
@@ -3922,6 +3979,8 @@ impl eframe::App for App {
         self.pump_machine();
         self.update.poll();
         let ctx = ui.ctx().clone();
+        let dragging = ctx.input(|i| i.pointer.any_down());
+        self.ensure_patterns(dragging);
         self.ensure_textures(&ctx);
         self.ensure_engrave();
         let now = ctx.input(|i| i.time);
@@ -4022,6 +4081,7 @@ impl eframe::App for App {
                     self.font_picker = None;
                 }
                 self.engrave_bar(ui);
+                self.print_bar(ui);
                 self.left_bar(ui);
                 self.layers_panel(ui, &mut acts);
                 if self.drawer != Drawer::None {
@@ -4769,6 +4829,96 @@ impl App {
                     ne.style = EngraveStyle::Fill;
                 }
                 self.items[i].engrave = ne;
+            }
+        } else if !ui.ctx().egui_is_using_pointer() && !ui.ctx().egui_wants_keyboard_input() && self.text_edit.is_none() {
+            self.edit_snapshot_taken = false;
+        }
+    }
+
+    /// The print bar: a print layer's fill, a plain colour or a repeating pattern.
+    fn print_bar(&mut self, ui: &mut Ui) {
+        let sel: Vec<usize> = self.selection.iter().copied().filter(|&i| i < self.items.len()).collect();
+        // print layers that are shapes (a printed photo keeps its picture)
+        let ok = |it: &Item| it.op == Operation::Print && (it.pattern.is_some() || it.image_png.is_none());
+        if sel.is_empty() || !sel.iter().all(|&i| ok(&self.items[i])) {
+            return;
+        }
+        let before = self.items[sel[0]].pattern.clone();
+        let mut pat = before.clone();
+        let mut use_pattern = pat.is_some();
+        let metric = self.prefs.metric;
+        egui::Panel::top("printbar")
+            .exact_size(48.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(BAR_ALT()).stroke(Stroke::new(1.0, BORDER())).inner_margin(Margin::symmetric(12, 7)))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    badge(ui, "Print", op_color(Operation::Print));
+                    ui.label(RichText::new("Fill").size(12.5));
+                    if segmented(ui, &mut use_pattern, &[(false, "Colour"), (true, "Pattern")]) {
+                        pat = use_pattern.then(|| {
+                            let c = self.items[sel[0]].color;
+                            crate::pattern::PatternFill { fg: c, ..Default::default() }
+                        });
+                    }
+                    let Some(p) = pat.as_mut() else {
+                        ui.label(RichText::new("Printed in the layer's colour. Choose Pattern for stripes, dots, checks and more.").color(MUTED()));
+                        return;
+                    };
+                    egui::ComboBox::from_id_salt("pattern-kind").selected_text(p.kind.label()).width(120.0).show_ui(ui, |ui| {
+                        for k in crate::pattern::PatternKind::ALL {
+                            ui.selectable_value(&mut p.kind, k, k.label());
+                        }
+                    });
+                    if p.kind == crate::pattern::PatternKind::Picture {
+                        let label = if p.picture.is_some() { "Change picture..." } else { "Choose picture..." };
+                        if ui.button(label).on_hover_text("A PNG or JPEG repeated across the layer").clicked() {
+                            if let Some(path) = rfd::FileDialog::new().set_title("Pattern picture").add_filter("Pictures", &["png", "jpg", "jpeg", "bmp", "gif", "webp"]).pick_file() {
+                                match std::fs::read(&path).ok().and_then(|b| image::load_from_memory(&b).ok()) {
+                                    Some(img) => {
+                                        // keep the stored picture small: a repeat rarely needs more
+                                        let img = img.thumbnail(600, 600).to_rgba8();
+                                        let png = imaging::encode_png(img.width() as usize, img.height() as usize, img.as_raw());
+                                        p.picture = Some(imaging::b64_encode(&png));
+                                    }
+                                    None => self.status = "Couldn't read that picture.".into(),
+                                }
+                            }
+                        }
+                    } else {
+                        let mut fg = Color32::from_rgb(p.fg[0], p.fg[1], p.fg[2]);
+                        if ui.color_edit_button_srgba(&mut fg).on_hover_text("Pattern colour").changed() {
+                            p.fg = [fg.r(), fg.g(), fg.b()];
+                        }
+                    }
+                    let mut bg = Color32::from_rgb(p.bg[0], p.bg[1], p.bg[2]);
+                    if ui.color_edit_button_srgba(&mut bg).on_hover_text("Background colour").changed() {
+                        p.bg = [bg.r(), bg.g(), bg.b()];
+                    }
+                    group(ui, "Repeat", |ui| {
+                        ui.add(len_drag(&mut p.scale, "", metric).speed(0.005).range(0.05..=6.0)).on_hover_text("Size of one repeat of the pattern");
+                    });
+                    group(ui, "Angle", |ui| {
+                        ui.add(egui::DragValue::new(&mut p.angle).speed(1.0).range(-180.0..=180.0).suffix(" deg"));
+                    });
+                    if ui.small_button("Swap colours").clicked() {
+                        std::mem::swap(&mut p.fg, &mut p.bg);
+                    }
+                });
+            });
+        if pat != before {
+            if !self.edit_snapshot_taken {
+                self.snapshot();
+                self.edit_snapshot_taken = true;
+            }
+            for &i in &sel {
+                if pat.is_none() && self.items[i].pattern.is_some() {
+                    // back to a plain colour: drop the drawn pattern
+                    self.items[i].image_png = None;
+                    self.textures.remove(&self.items[i].uid);
+                }
+                self.items[i].pattern = pat.clone();
             }
         } else if !ui.ctx().egui_is_using_pointer() && !ui.ctx().egui_wants_keyboard_input() && self.text_edit.is_none() {
             self.edit_snapshot_taken = false;

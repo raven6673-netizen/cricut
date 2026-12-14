@@ -366,6 +366,77 @@ impl App {
         r.check("Select text", "a selection can be held while editing on the canvas", self.text_edit.as_ref().map(|t| sel_range(t.caret, t.anchor) == Some((6, 11))).unwrap_or(false));
         self.text_edit = None;
 
+        // ---- Pattern fills (print then cut)
+        {
+            use crate::pattern::{PatternFill, PatternKind};
+            self.items.clear();
+            self.selection.clear();
+            self.add_shape(ShapeKind::Heart);
+            self.items[0].op = Operation::Print;
+            self.items[0].pattern = Some(PatternFill { kind: PatternKind::PolkaDots, fg: [20, 60, 200], bg: [255, 250, 240], scale: 0.4, angle: 0.0, picture: None });
+            self.ensure_patterns(false);
+            let png = self.items[0].image_png.clone();
+            r.check("Pattern fills", "pattern drawn into the layer's printed picture", png.is_some());
+            let size_of = |b64: &str| image::load_from_memory(&imaging::b64_decode(b64)).ok().map(|i| (i.width(), i.height()));
+            let s1 = png.as_deref().and_then(size_of);
+            r.check("Pattern fills", &format!("about 150 dots per inch ({s1:?} for {:.1} x {:.1} in)", self.items[0].size[0], self.items[0].size[1]), s1.map(|(w, _)| (w as f32 / self.items[0].size[0] - 150.0).abs() < 2.0).unwrap_or(false));
+            self.ensure_patterns(false);
+            r.check("Pattern fills", "not redrawn when nothing changed", self.items[0].image_png == png);
+            self.items[0].size = [self.items[0].size[0] * 2.0, self.items[0].size[1] * 2.0];
+            self.ensure_patterns(false);
+            let s2 = self.items[0].image_png.as_deref().and_then(size_of);
+            r.check("Pattern fills", "redrawn at the new size when resized (repeat stays the same size)", s2.map(|(w, _)| w).unwrap_or(0) > s1.map(|(w, _)| w * 3 / 2).unwrap_or(u32::MAX));
+            self.items[0].pattern.as_mut().unwrap().kind = PatternKind::Stars;
+            let before = self.items[0].image_png.clone();
+            self.ensure_patterns(false);
+            r.check("Pattern fills", "redrawn when the pattern changes", self.items[0].image_png != before);
+            let mats = self.build_mats();
+            let svg = mats.iter().find(|m| m.kind == MatKind::Print).map(|m| self.mat_svg(m)).unwrap_or_default();
+            r.check("Pattern fills", "print mat SVG carries the pattern picture", svg.contains("<image") && svg.contains("data:image/png;base64,"));
+            // every pattern draws
+            let mut all = true;
+            for k in PatternKind::ALL {
+                if k == PatternKind::Picture {
+                    continue;
+                }
+                self.items[0].pattern.as_mut().unwrap().kind = k;
+                self.ensure_patterns(false);
+                all &= self.items[0].image_png.is_some();
+            }
+            r.check("Pattern fills", "all ten built-in patterns draw", all);
+            // your own picture as the pattern
+            let tile = imaging::encode_png(2, 2, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]);
+            let p = self.items[0].pattern.as_mut().unwrap();
+            p.kind = PatternKind::Picture;
+            p.picture = Some(imaging::b64_encode(&tile));
+            self.ensure_patterns(false);
+            r.check("Pattern fills", "your own picture repeats as the pattern", self.items[0].image_png.is_some());
+            // save and open keep the pattern
+            let path = dir.join("selftest-pattern.matcraft.json");
+            self.project_path = path.display().to_string();
+            self.save_project();
+            let copy = dir.join("selftest-pattern-copy.matcraft.json");
+            let _ = std::fs::copy(&path, &copy);
+            let kept = self.items[0].pattern.clone();
+            let ok = self.open_project_file(&copy).is_ok();
+            r.check("Pattern fills", "saved and opened with its pattern", ok && self.items.first().map(|it| it.pattern == kept && it.image_png.is_some()).unwrap_or(false));
+            let _ = std::fs::remove_file(&copy);
+            // switching away from Print, and back to a plain colour
+            self.items[0].op = Operation::Cut;
+            self.ensure_patterns(false);
+            r.check("Pattern fills", "a Cut layer doesn't print its pattern", self.items[0].image_png.is_none() && self.items[0].pattern.is_some());
+            self.items[0].op = Operation::Print;
+            self.ensure_patterns(false);
+            r.check("Pattern fills", "back to Print draws it again", self.items[0].image_png.is_some());
+            // quick rough drawing while resizing, full one on release
+            self.items[0].size = [3.0, 3.0];
+            self.ensure_patterns(true);
+            let rough = self.items[0].image_png.as_deref().and_then(size_of).map(|(w, _)| w).unwrap_or(0);
+            self.ensure_patterns(false);
+            let full = self.items[0].image_png.as_deref().and_then(size_of).map(|(w, _)| w).unwrap_or(0);
+            r.check("Pattern fills", &format!("rough while dragging ({rough} px), full on release ({full} px)"), rough > 0 && rough < full);
+        }
+
         // ---- report
         let mut out = String::new();
         let fails = r.lines.iter().filter(|l| !l.0).count();
