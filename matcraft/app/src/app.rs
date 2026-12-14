@@ -553,6 +553,7 @@ enum Screen {
 
 mod home;
 pub(crate) mod projects;
+mod selftest;
 mod settings_ui;
 use projects::{DesignArea, GridMode, ProjectType, Prefs};
 
@@ -1349,6 +1350,18 @@ impl App {
                     regen_text(it);
                 }
                 self.select_index(2);
+            }
+            "selftest" => self.run_selftest(),
+            "home-search" => {
+                self.screen = Screen::Home;
+                self.home_search = "card".into();
+            }
+            "my-stuff" => self.screen = Screen::MyStuff,
+            "flatten" => {
+                self.add_shape(ShapeKind::Circle);
+                self.selection = vec![0, 1, 3];
+                self.apply(Act::Flatten);
+                self.open_make();
             }
             "font-list" => {
                 if let Some(it) = self.items.get_mut(2) {
