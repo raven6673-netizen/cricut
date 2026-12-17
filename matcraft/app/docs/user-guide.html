@@ -45,7 +45,7 @@ a{color:#0a6b4f}
 <h3 id="what-you-need">What you need</h3>
 <ul><li>A Cricut Maker (the original Maker, Maker 3 or Maker 5), with its power cable and its USB cable.
 </li><li>A Windows PC, or a Linux PC (Kerf is tested on Bazzite).
-</li><li>Design Space installed and signed in <strong>once</strong> on the same computer. Kerf never uses Design Space to cut, but the Maker only accepts encrypted commands, and Kerf reads the key it needs from the Design Space profile on your computer. You do this once (see <a href="#13-connecting-your-machine">Connecting your machine</a>).
+</li><li>Design Space installed and signed in <strong>once</strong> on a Windows computer (on Linux, Kerf uses the key copied from there). Kerf never uses Design Space to cut, but the Maker only accepts encrypted commands, and Kerf reads the key it needs from the Design Space profile on your computer. You do this once (see <a href="#13-connecting-your-machine">Connecting your machine</a>).
 </li></ul>
 <h3 id="installing-on-windows">Installing on Windows</h3>
 <ol><li>Get the Kerf source folder and open PowerShell in <code>matcraft\app</code>.
@@ -55,12 +55,21 @@ a{color:#0a6b4f}
 <pre class="powershell"><code>powershell -ExecutionPolicy Bypass -File .\install-windows.ps1</code></pre>
 </li></ol>
 <p>Kerf is installed to <code>%LOCALAPPDATA%\Programs\Kerf</code>, with its fonts in a <code>fonts</code> folder beside it, and a <strong>Kerf</strong> shortcut with the Kerf logo is put on your desktop and in the Start menu. Run the same install command again to update.</p>
+<h3 id="installing-on-linux-bazzite">Installing on Linux (Bazzite)</h3>
+<p>Kerf runs on Linux as a normal program: no Flatpak and nothing to layer onto the system. It needs a Linux build of Kerf; <code>docs/LINUX.md</code> in the source folder says how to make one (on Windows with <code>build-linux.ps1</code>, or in a toolbox on the Linux PC).</p>
+<ol><li>Open a terminal in the Kerf source folder's <code>matcraft/app</code> (a git clone, or the Windows drive's copy if it is mounted).
+</li><li>If you don't have the font library yet: <code>bash fetch-fonts.sh</code> (2.3 GB, once).
+</li><li>Close Kerf if it is running, then install it:
+<pre class="bash"><code>bash install-linux.sh</code></pre>
+</li><li>The installer ends by printing one <code>sudo</code> command that lets your account use the machine's USB port (a udev rule). Run it once, then unplug the machine's USB cable and plug it back in.
+</li></ol>
+<p>Kerf goes into <code>~/.local/share/kerf</code> (the program, its fonts and this guide), with a <code>kerf</code> command in <code>~/.local/bin</code> and <strong>Kerf</strong> in the app menu. Run the same install command again to update.</p>
 <blockquote><p><strong>Used Kerf when it was called MatCraft?</strong> Nothing is lost. Kerf keeps using your old <code>Documents\MatCraft</code> and <code>%APPDATA%\matcraft</code> folders while no <code>Kerf</code> ones exist, and opens <code>.matcraft.json</code> projects; new projects are saved as <code>.kerf.json</code>. The installer moves the font library from the old <code>Programs\MatCraft</code> folder; you can delete what is left there.</p></blockquote>
 <h3 id="where-kerf-keeps-things">Where Kerf keeps things</h3>
 <table><thead><tr><th>What</th><th>Where</th></tr></thead><tbody>
 <tr><td>Your projects ("My Stuff")</td><td><code>Documents\Kerf</code></td></tr>
 <tr><td>Settings, your machine and the machine log</td><td><code>%APPDATA%\kerf</code> (Windows) or <code>~/.config/kerf</code> (Linux)</td></tr>
-<tr><td>The program and its fonts</td><td><code>%LOCALAPPDATA%\Programs\Kerf</code></td></tr>
+<tr><td>The program and its fonts</td><td><code>%LOCALAPPDATA%\Programs\Kerf</code> (Windows) or <code>~/.local/share/kerf</code> (Linux)</td></tr>
 </tbody></table>
 <p>You can see both folders in <strong>Settings → General</strong> and <strong>Settings → System</strong>.</p>
 <hr>
@@ -329,6 +338,7 @@ a{color:#0a6b4f}
 </li><li>In the Machine panel, open <strong>Encryption</strong> and click <strong>Import from Design Space profile</strong>.
 </li></ol>
 <p>You only need to do this once per machine.</p>
+<p><strong>On Linux</strong>, Design Space doesn't run, so get the key on a Windows PC first (the steps above), then copy <code>machine.json</code> from Kerf's Windows settings folder (<code>%APPDATA%\kerf</code>, or <code>%APPDATA%\matcraft</code> from before the rename) into <code>~/.config/kerf/</code> on the Linux PC. It holds the key and your machine settings. Do this while Kerf is closed.</p>
 <h3 id="connecting">Connecting</h3>
 <p>Choose how the machine is connected:</p>
 <ul><li><strong>USB cable</strong> (Windows and Linux): plug it in and turn the machine on. <strong>Port</strong> can stay on <strong>Find automatically</strong>; <strong>Test USB</strong> checks the cable.
@@ -466,7 +476,7 @@ a{color:#0a6b4f}
 </tbody></table>
 <hr>
 <h2 id="19-troubleshooting">19. Troubleshooting</h2>
-<p><strong>"Machine not connected" and Connect does nothing.</strong> Make sure the machine is on and the USB cable is plugged in, then click <strong>Test USB</strong>. On Linux (Bazzite), if the port won't open, add your account to the <code>dialout</code> group, then log out and back in.</p>
+<p><strong>"Machine not connected" and Connect does nothing.</strong> Make sure the machine is on and the USB cable is plugged in, then click <strong>Test USB</strong>. On Linux (Bazzite), if the port won't open, run the <code>sudo</code> command that <code>install-linux.sh</code> printed (it installs Kerf's udev rule), then unplug the USB cable and plug it back in. Adding your account to the <code>dialout</code> group and logging out and back in works too.</p>
 <p><strong>The machine doesn't respond to commands, or the log shows encryption errors.</strong> Import the key again: Machine panel → <strong>Encryption</strong> → <strong>Import from Design Space profile</strong>. Design Space must have signed in on this computer at least once.</p>
 <p><strong>"Some pieces don't fit on this mat."</strong> Make the pieces smaller, choose the 12 × 24 in mat, or move some pieces to another mat (<strong>Move to another mat → A new mat</strong>).</p>
 <p><strong>Too many mats.</strong> Each cut colour is its own mat. Use <strong>Colours</strong> (Colour Sync) to move layers to fewer colours, <strong>Attach</strong> layers that should be cut together, or move pieces between mats in Prepare mats.</p>

@@ -1,0 +1,6 @@
+# Kerf: lets the person signed in at this computer open the cutting machine's USB serial port
+# (/dev/ttyACM*, USB vendor 20d3), without the dialout group, and keeps ModemManager from
+# probing that port as if it were a modem.
+# Install:  sudo cp 70-kerf.rules /etc/udev/rules.d/ && sudo udevadm control --reload && sudo udevadm trigger
+# The number is below 73 so the uaccess tag is applied when you sign in.
+SUBSYSTEM=="tty", ATTRS{idVendor}=="20d3", MODE="0660", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"

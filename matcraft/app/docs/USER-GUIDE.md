@@ -43,7 +43,7 @@ This guide is installed with the app: click **Help** at the top right of the Ker
 
 - A Cricut Maker (the original Maker, Maker 3 or Maker 5), with its power cable and its USB cable.
 - A Windows PC, or a Linux PC (Kerf is tested on Bazzite).
-- Design Space installed and signed in **once** on the same computer. Kerf never uses Design Space to cut, but the Maker only accepts encrypted commands, and Kerf reads the key it needs from the Design Space profile on your computer. You do this once (see [Connecting your machine](#13-connecting-your-machine)).
+- Design Space installed and signed in **once** on a Windows computer (on Linux, Kerf uses the key copied from there). Kerf never uses Design Space to cut, but the Maker only accepts encrypted commands, and Kerf reads the key it needs from the Design Space profile on your computer. You do this once (see [Connecting your machine](#13-connecting-your-machine)).
 
 ### Installing on Windows
 
@@ -62,6 +62,22 @@ This guide is installed with the app: click **Help** at the top right of the Ker
 
 Kerf is installed to `%LOCALAPPDATA%\Programs\Kerf`, with its fonts in a `fonts` folder beside it, and a **Kerf** shortcut with the Kerf logo is put on your desktop and in the Start menu. Run the same install command again to update.
 
+### Installing on Linux (Bazzite)
+
+Kerf runs on Linux as a normal program: no Flatpak and nothing to layer onto the system. It needs a Linux build of Kerf; `docs/LINUX.md` in the source folder says how to make one (on Windows with `build-linux.ps1`, or in a toolbox on the Linux PC).
+
+1. Open a terminal in the Kerf source folder's `matcraft/app` (a git clone, or the Windows drive's copy if it is mounted).
+2. If you don't have the font library yet: `bash fetch-fonts.sh` (2.3 GB, once).
+3. Close Kerf if it is running, then install it:
+
+   ```bash
+   bash install-linux.sh
+   ```
+
+4. The installer ends by printing one `sudo` command that lets your account use the machine's USB port (a udev rule). Run it once, then unplug the machine's USB cable and plug it back in.
+
+Kerf goes into `~/.local/share/kerf` (the program, its fonts and this guide), with a `kerf` command in `~/.local/bin` and **Kerf** in the app menu. Run the same install command again to update.
+
 > **Used Kerf when it was called MatCraft?** Nothing is lost. Kerf keeps using your old `Documents\MatCraft` and `%APPDATA%\matcraft` folders while no `Kerf` ones exist, and opens `.matcraft.json` projects; new projects are saved as `.kerf.json`. The installer moves the font library from the old `Programs\MatCraft` folder; you can delete what is left there.
 
 ### Where Kerf keeps things
@@ -70,7 +86,7 @@ Kerf is installed to `%LOCALAPPDATA%\Programs\Kerf`, with its fonts in a `fonts`
 |---|---|
 | Your projects ("My Stuff") | `Documents\Kerf` |
 | Settings, your machine and the machine log | `%APPDATA%\kerf` (Windows) or `~/.config/kerf` (Linux) |
-| The program and its fonts | `%LOCALAPPDATA%\Programs\Kerf` |
+| The program and its fonts | `%LOCALAPPDATA%\Programs\Kerf` (Windows) or `~/.local/share/kerf` (Linux) |
 
 You can see both folders in **Settings → General** and **Settings → System**.
 
@@ -473,6 +489,8 @@ The Maker only accepts encrypted commands. Kerf reads the key from your Design S
 
 You only need to do this once per machine.
 
+**On Linux**, Design Space doesn't run, so get the key on a Windows PC first (the steps above), then copy `machine.json` from Kerf's Windows settings folder (`%APPDATA%\kerf`, or `%APPDATA%\matcraft` from before the rename) into `~/.config/kerf/` on the Linux PC. It holds the key and your machine settings. Do this while Kerf is closed.
+
 ### Connecting
 
 Choose how the machine is connected:
@@ -655,7 +673,7 @@ A folded A2 card (4.25 × 5.5 in when folded) with a heart cut out of the front,
 ## 19. Troubleshooting
 
 **"Machine not connected" and Connect does nothing.**
-Make sure the machine is on and the USB cable is plugged in, then click **Test USB**. On Linux (Bazzite), if the port won't open, add your account to the `dialout` group, then log out and back in.
+Make sure the machine is on and the USB cable is plugged in, then click **Test USB**. On Linux (Bazzite), if the port won't open, run the `sudo` command that `install-linux.sh` printed (it installs Kerf's udev rule), then unplug the USB cable and plug it back in. Adding your account to the `dialout` group and logging out and back in works too.
 
 **The machine doesn't respond to commands, or the log shows encryption errors.**
 Import the key again: Machine panel → **Encryption** → **Import from Design Space profile**. Design Space must have signed in on this computer at least once.

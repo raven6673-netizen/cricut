@@ -794,8 +794,11 @@ fn serial_open_error(port: &str, err: &str) -> String {
             return format!("Couldn't open {port}: Kerf is running inside a Flatpak sandbox, which can't use \
                  serial ports. Start Kerf from a normal terminal or the app menu instead.");
         }
-        return format!("Couldn't open {port}: your account isn't allowed to use serial ports. Add it to the \
-             'dialout' group once, then log out and back in. On Bazzite: \
+        return format!("Couldn't open {port}: your account isn't allowed to use the machine's port yet. \
+             Install Kerf's udev rule once (install-linux.sh prints the command: \
+             sudo cp ~/.local/share/kerf/70-kerf.rules /etc/udev/rules.d/ && sudo udevadm control --reload \
+             && sudo udevadm trigger), then unplug the USB cable and plug it back in. \
+             Or add your account to the 'dialout' group and log out and back in; on Bazzite: \
              grep -E '^dialout:' /usr/lib/group | sudo tee -a /etc/group && sudo usermod -aG dialout $USER");
     }
     let lower = err.to_lowercase();
