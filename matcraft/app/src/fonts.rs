@@ -133,11 +133,11 @@ pub fn start_loading() {
 }
 
 /// Where the bundled font library is: a `fonts` folder next to the program (as installed), or the
-/// development copy downloaded into `fonts/library` in the source tree.
+/// development copy downloaded into `fonts/library` in the source tree. On Linux the installed
+/// copy is in ~/.local/share/kerf/fonts.
 pub fn library_dir() -> Option<std::path::PathBuf> {
-    let installed = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("fonts")));
     let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts").join("library");
-    [installed, Some(dev)].into_iter().flatten().find(|d| d.is_dir())
+    crate::app::install_dirs().into_iter().map(|d| d.join("fonts")).chain([dev]).find(|d| d.is_dir())
 }
 
 /// Font family names, or None while they're still being read.

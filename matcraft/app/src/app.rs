@@ -7612,7 +7612,7 @@ impl App {
                             .color(MUTED()),
                         );
                         #[cfg(target_os = "linux")]
-                        ui.label(RichText::new("On Bazzite, if the port won't open, add your account to the dialout group, then log out and back in.").size(11.5).color(MUTED()));
+                        ui.label(RichText::new("On Linux, if the port won't open, install Kerf's udev rule (install-linux.sh shows the command), then unplug and replug the cable.").size(11.5).color(MUTED()));
                     }
                     LinkKind::Device => {
                         ui.horizontal(|ui| {
@@ -7912,14 +7912,34 @@ mod tests {
     }
 }
 
+/// Folders an installed Kerf keeps its `fonts` library and `help` in: the program's own folder,
+/// and on Linux also ~/.local/share/kerf (where install-linux.sh puts them), so a copy of the
+/// program run from somewhere else still finds them.
+pub(crate) fn install_dirs() -> Vec<std::path::PathBuf> {
+    #[allow(unused_mut)]
+    let mut dirs: Vec<std::path::PathBuf> =
+        std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())).into_iter().collect();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .filter(|x| !x.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local").join("share")));
+        if let Some(d) = data {
+            dirs.push(d.join("kerf"));
+        }
+    }
+    dirs
+}
+
 /// Opens the user guide in the default web browser. The installed copy sits in `help` next to
 /// the exe; a development build uses `docs` in the source tree. Returns a status line.
 fn open_user_guide() -> String {
-    let installed = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("help")));
     let dev = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
-    let Some(page) = [installed, Some(dev)].into_iter().flatten()
+    let Some(page) = install_dirs().into_iter().map(|d| d.join("help")).chain([dev])
         .map(|d| d.join("user-guide.html")).find(|f| f.is_file()) else {
-        return "The user guide isn't installed (help\\user-guide.html not found).".into();
+        let missing = std::path::Path::new("help").join("user-guide.html");
+        return format!("The user guide isn't installed ({} not found).", missing.display());
     };
     #[cfg(windows)]
     let r = std::process::Command::new("explorer").arg(&page).spawn();
